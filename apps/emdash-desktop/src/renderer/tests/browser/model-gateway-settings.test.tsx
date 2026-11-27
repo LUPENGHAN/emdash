@@ -154,7 +154,6 @@ it('previews and edits protocol mappings before explicitly publishing the catalo
   });
   expect(mocks.testRoute).toHaveBeenCalledWith({ alias: 'fast', agent: 'claude' });
   await expect.element(page.getByRole('status')).toHaveTextContent('协议响应有效');
-  await page.screenshot({ element: host, path: '/tmp/emdash-gateway-model-settings.png' });
 });
 it('keeps drafts and shows the error when publishing fails', async () => {
   await act(async () => {

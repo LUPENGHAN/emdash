@@ -88,6 +88,7 @@ import { CoordinatorDocuments } from '@core/features/coordination/node/coordinat
 import { CoordinatorService } from '@core/features/coordination/node/coordinator-service';
 import { coordinationEvents } from '@core/features/coordination/node/event-host';
 import { createSelectionResolver } from '@core/features/coordination/node/selection-resolver';
+import { WorkspaceAgentFiles } from '@core/features/coordination/node/workspace-agent-files';
 import {
   createGitCredentialsService,
   type GitCredentialsService,
@@ -756,10 +757,14 @@ export async function bootServices(
         const main = await coordinationRuntime.service?.getByTask(taskId);
         for (const event of main?.events ?? []) {
           if (event.state !== 'pending' || !event.error || !main) continue;
+          const resultConversationId =
+            Object.values(main.agentRuns).sort((a, b) => b.startedAt - a.startedAt)[0]
+              ?.conversationId ?? main.conversationId;
+          if (!resultConversationId) continue;
           messages.push({
             id: `result:${event.id}`,
             promptId: event.id,
-            conversationId: main.conversationId,
+            conversationId: resultConversationId,
             title: `Task result: ${main.tasks[event.taskId]?.name ?? event.taskId}`,
             text: `Task ${event.taskId}, result version ${event.version}, event ${event.id}\n${event.result.summary}\nCommits: ${event.result.commits.join(', ')}\nChecks:\n${event.result.checks.map((check) => `${check.passed ? 'Passed' : 'Failed'}: ${check.command}${check.output ? `\n${check.output}` : ''}`).join('\n')}\nUnresolved: ${event.result.unresolved.join('; ')}\nPRs: ${event.result.prUrls.join(', ')}`,
             status: 'queued',
@@ -1571,7 +1576,8 @@ export async function bootServices(
         request.projectGrants,
         request.dependsOn,
         request.documentRefs,
-        request.optimizationRunId
+        request.optimizationRunId,
+        request.requestId
       );
     },
     getBlocker: async (taskId) => {
@@ -1580,6 +1586,22 @@ export async function bootServices(
       return coordinationRuntime.service.dependencyGate(taskId);
     },
     onCreated: async (taskId) => coordinationRuntime.service?.markTaskCreated(taskId),
+    onStarted: async (_caller, params) => {
+      await coordinationRuntime.service?.markAgentRunStarted(params.id).catch((error) =>
+        log.warn('Could not mark worker Agent Run as started', {
+          taskId: params.id,
+          error: String(error),
+        })
+      );
+    },
+    onFailed: async (_caller, params, _request, runError) => {
+      await coordinationRuntime.service?.markAgentRunFailed(params.id, runError).catch((error) =>
+        log.warn('Could not mark worker Agent Run as failed', {
+          taskId: params.id,
+          error: String(error),
+        })
+      );
+    },
     recoveryContext: async (params, fallback) => {
       if (!coordinationRuntime.service)
         throw new Error('Main task workspace coordination is starting.');
@@ -1735,7 +1757,11 @@ export async function bootServices(
     });
     return mainAgentHostProjectPromise;
   };
+  const workspaceAgentFiles = new WorkspaceAgentFiles(
+    join(app.getPath('userData'), 'main-task-workspace-contexts')
+  );
   const coordinatorService = new CoordinatorService({
+    agentFiles: workspaceAgentFiles,
     delegations: {
       status: async (taskId) => {
         if (!taskDelegation.service) throw new Error('Task delegation is still starting.');
@@ -1784,6 +1810,12 @@ export async function bootServices(
         taskService.deleteTask(projectId, taskId, options),
       deleteCoordinationTask: (projectId, taskId, options) =>
         taskService.deleteCoordinationTask(projectId, taskId, options),
+    },
+    taskControl: {
+      stop: async (taskId, projectId) => {
+        const result = await taskService.teardown(projectId, taskId, 'archive');
+        if (!result.success) throw new Error(result.error.message);
+      },
     },
     resources: () => {
       if (!taskDelegation.service) throw new Error('Task resources are still starting.');
@@ -1876,6 +1908,15 @@ export async function bootServices(
         throw new Error(`Result delivery failed: ${JSON.stringify(delivered.error)}`);
     },
   });
+  const stopWorkspaceAgentFileMonitoring = workspaceAgentFiles.startMonitoring((relativePath) => {
+    void coordinatorService.repairWorkspaceAgentFile(relativePath).catch((error) =>
+      log.warn('Could not repair protected workspace context', {
+        relativePath,
+        error: String(error),
+      })
+    );
+  });
+  appScope.add(stopWorkspaceAgentFileMonitoring);
   coordinationRuntime.service = coordinatorService;
   const taskBranchFacts = (workspaceId?: string) => {
     const workspace = workspaceId ? createWorkspaceRegistry(db).getLive(workspaceId) : undefined;

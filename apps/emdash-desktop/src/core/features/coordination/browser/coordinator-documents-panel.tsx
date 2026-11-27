@@ -29,8 +29,8 @@ export const CoordinatorDocumentsPanel = observer(function CoordinatorDocumentsP
     return <DocumentStorageSetup record={record} />;
   const legacy =
     !record.documentStorage &&
-    record.params &&
-    !['none', 'management'].includes(record.params.workspaceConfig.git.kind);
+    record.legacyRuntime?.params &&
+    !['none', 'management'].includes(record.legacyRuntime.params.workspaceConfig.git.kind);
   if (legacy)
     return (
       <div className="overflow-auto">
@@ -114,7 +114,7 @@ const CoordinatorDocumentEditor = observer(function CoordinatorDocumentEditor({
   const [message, setMessage] = useState('');
   const [lastCommit, setLastCommit] = useState<string>();
   const directoryProject =
-    !record.documentStorage && record.params?.workspaceConfig.git.kind === 'none';
+    !record.documentStorage && record.legacyRuntime?.params?.workspaceConfig.git.kind === 'none';
   const activeFile =
     composition.paneLayout.focusedPane.activeResourceOfKind<FileTabResource>('file');
   const workspace = useQuery({

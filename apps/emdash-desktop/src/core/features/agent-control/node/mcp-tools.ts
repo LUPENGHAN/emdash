@@ -588,7 +588,7 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
     'create_task',
     {
       description:
-        "Create a git worktree through Emdash, as a task in the target project: use this instead of `git worktree add` (or a worktree tool of your own), so the worktree lands where Emdash keeps them and the user can see and review its code in Emdash. Returns the worktree's path and branch; work there yourself, or pass `prompt` to start an agent in a visible terminal. Task creation and startup run in the background. Reuse request_id when retrying.",
+        'Create a git worktree through Emdash, as a task in the target project: use this instead of `git worktree add` (or a worktree tool of your own), so the worktree lands where Emdash keeps them and the user can see and review its code in Emdash. Set start=false to create only the Task/branch/worktree without resolving or launching an Agent. Otherwise, pass prompt to start an Agent in a visible terminal. Reuse request_id when retrying.',
       inputSchema: {
         depends_on: z
           .array(z.string().min(1))
@@ -639,6 +639,10 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
           .string()
           .optional()
           .describe('Start an agent in the new task with this first message'),
+        start: z
+          .boolean()
+          .optional()
+          .describe('False creates only the Task/branch/worktree and skips all Agent/model checks'),
         agent: agentSchema.optional().describe('Agent for `prompt`; omit for yourself'),
         model: z
           .string()
@@ -673,6 +677,7 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
       optimization_run_id,
       base_branch,
       prompt,
+      start,
       agent,
       model,
       supplier_id,
@@ -697,6 +702,7 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
         ...(optimization_run_id && { optimizationRunId: optimization_run_id }),
         ...(base_branch && { baseBranch: base_branch }),
         ...(prompt && { prompt, ...(agent && { providerId: agent }) }),
+        ...(start !== undefined && { start }),
         ...(model && { model }),
         ...(supplier_id && { supplierId: supplier_id }),
         ...(connection && { connection }),

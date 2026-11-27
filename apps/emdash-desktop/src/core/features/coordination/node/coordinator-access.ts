@@ -6,11 +6,20 @@ export type CoordinatorPrincipal =
   | { kind: 'worker'; coordinator: Coordinator; assignment: AssignedTask }
   | { kind: 'ordinary' };
 
+function isWorkspaceTask(record: Coordinator, taskId: string): boolean {
+  return (
+    record.taskId === taskId ||
+    taskId === `workspace:${record.id}` ||
+    record.legacyRuntime?.taskId === taskId ||
+    Object.values(record.agentRuns).some((run) => run.taskId === taskId)
+  );
+}
+
 export function coordinatorPrincipal(
   caller: AgentCaller,
   records: Coordinator[]
 ): CoordinatorPrincipal {
-  const main = records.find((record) => record.taskId === caller.taskId);
+  const main = records.find((record) => isWorkspaceTask(record, caller.taskId));
   if (main) return { kind: 'main', coordinator: main };
   const owner = records.find((record) => record.tasks[caller.taskId]);
   return owner
@@ -51,7 +60,9 @@ export function mayAccessTask(
 ): boolean {
   if (target.id === caller.taskId) return true;
   const principal = coordinatorPrincipal(caller, records);
-  const owner = records.find((record) => record.taskId === target.id || record.tasks[target.id]);
+  const owner = records.find(
+    (record) => isWorkspaceTask(record, target.id) || record.tasks[target.id]
+  );
   if (intent === 'read') {
     if (principal.kind === 'worker')
       return (

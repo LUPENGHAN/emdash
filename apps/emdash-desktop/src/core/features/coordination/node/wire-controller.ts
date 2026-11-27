@@ -6,6 +6,16 @@ import { coordinationEvents } from './event-host';
 export function createCoordinationWireController(service: CoordinatorService) {
   return createController(coordinationContract, {
     events: coordinationEvents,
+    createWorkspaceConversation: ({ id, requestId, title, draft }) =>
+      service.createWorkspaceConversation(id, { requestId, title, draft }),
+    updateWorkspaceConversationDraft: ({ id, workspaceConversationId, draft }) =>
+      service.updateWorkspaceConversationDraft(id, workspaceConversationId, draft),
+    startConversationRun: ({ id, ...input }) => service.startConversationRun(id, input),
+    listAgentRuns: ({ id }) => service.listAgentRuns(id),
+    stopAgentRun: ({ id, runId }) => service.stopAgentRun(id, runId),
+    restartAgentRun: ({ id, runId, requestId }) => service.restartAgentRun(id, runId, requestId),
+    getWorkspaceAgentFile: ({ id }) => service.getWorkspaceAgentFile(id),
+    regenerateWorkspaceAgentFile: ({ id }) => service.regenerateWorkspaceAgentFile(id),
     cancelDocumentStorageSetup: ({ id, taskId }) => service.cancelDocumentStorageSetup(id, taskId),
     prepareDocumentMigration: ({ id, ...input }) => service.prepareDocumentMigration(id, input),
     runDocumentMigration: ({ id, migrationId }) => service.runDocumentMigration(id, migrationId),

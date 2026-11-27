@@ -45,7 +45,7 @@ export const DocumentMigrationForm = observer(function DocumentMigrationForm({
     } catch (cause) {
       setError(String(cause));
     } finally {
-      await queryClient.invalidateQueries({ queryKey: ['coordinator', record.taskId] });
+      await queryClient.invalidateQueries({ queryKey: ['coordinator-workspace', record.id] });
       await queryClient.invalidateQueries({ queryKey: ['coordinator-documents', record.id] });
       await queryClient.invalidateQueries({
         queryKey: ['coordinator-document-remotes', record.id],

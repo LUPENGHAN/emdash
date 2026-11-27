@@ -9,7 +9,7 @@ import {
   toast,
 } from '@emdash/ui/react/primitives';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, LayoutDashboard, MessageSquare } from 'lucide-react';
+import { FileLock2, FileText, LayoutDashboard, MessageSquare, RefreshCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -41,6 +41,7 @@ import type {
   WorkspaceCompletionReport,
   WorkspaceProjectImport,
 } from '../api/types';
+import { getLegacyWorkspaceConversationId, getLegacyWorkspaceTaskId } from '../api/types';
 import { CoordinatorDocumentsPanel } from './coordinator-documents-panel';
 import { TakeOverTaskForm } from './take-over-task-form';
 import { TaskStartupStatus } from './task-startup-status';
@@ -158,6 +159,8 @@ const CoordinatorContent = observer(function CoordinatorContent({
               />
               <section className="my-5 max-w-2xl space-y-5 rounded-lg border border-border p-4">
                 <h2 className="text-sm font-medium">工作区设置</h2>
+                <WorkspaceDetailsSettings record={record} />
+                <WorkspaceAgentFileCard record={record} />
                 <ProjectAccessSettings record={record} />
                 <ResultNotificationSettings record={record} />
                 <details>
@@ -818,7 +821,11 @@ function WorkspaceOptimizations({
         ).createOptimizationRun({
           id: record.id,
           requestId,
-          conversationId: record.conversationId,
+          conversationId:
+            getLegacyWorkspaceConversationId(record) ??
+            Object.values(record.conversations).find((entry) => entry.conversationId)
+              ?.conversationId ??
+            crypto.randomUUID(),
           ...(suggestionId && { suggestionId }),
           executionMode,
           experienceConfirmation,
@@ -837,8 +844,12 @@ function WorkspaceOptimizations({
           },
           risk: { level: 'low', reasons: [], requiresUserConfirmation: false },
         });
-        const manager = getConversationsForTask(record.taskId);
-        const conversation = manager?.conversations.get(record.conversationId)?.data;
+        const runtimeTaskId = getLegacyWorkspaceTaskId(record);
+        const runtimeConversationId = getLegacyWorkspaceConversationId(record);
+        const manager = runtimeTaskId ? getConversationsForTask(runtimeTaskId) : undefined;
+        const conversation = runtimeConversationId
+          ? manager?.conversations.get(runtimeConversationId)?.data
+          : undefined;
         if (!manager || !conversation) {
           toast.info('优化已保存，打开结果通知会话后即可继续。');
           return;
@@ -1353,7 +1364,145 @@ function memorySourceLabel(source: { kind: string; providerId?: string }) {
     : `Agent${source.providerId ? `（${source.providerId}）` : ''}`;
 }
 
-const ProjectAccessSettings = observer(function ProjectAccessSettings({
+export function WorkspaceDetailsSettings({ record }: { record: Coordinator }) {
+  const [purpose, setPurpose] = useState(record.purpose);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setPurpose(record.purpose), [record.purpose]);
+  return (
+    <form
+      className="max-w-lg space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        setSaving(true);
+        void getCoordinationClient()
+          .then((client) => client.update({ id: record.id, purpose }))
+          .then(() => toast.success('工作目标已保存，系统上下文已同步更新'))
+          .catch((error) => toast.error('无法保存工作目标', { description: String(error) }))
+          .finally(() => setSaving(false));
+      }}
+    >
+      <label htmlFor={`workspace-purpose-${record.id}`} className="block text-sm font-medium">
+        工作目标
+      </label>
+      <Textarea
+        id={`workspace-purpose-${record.id}`}
+        value={purpose}
+        aria-describedby={`workspace-purpose-help-${record.id}`}
+        placeholder="说明这项工作要实现什么、如何判断完成"
+        onChange={(event) => setPurpose(event.target.value)}
+      />
+      <p id={`workspace-purpose-help-${record.id}`} className="text-xs text-foreground-muted">
+        保存后会同步生成受保护的 AGENTS.md；已经启动的执行继续使用原 revision。
+      </p>
+      <Button type="submit" size="sm" disabled={saving || purpose === record.purpose}>
+        保存工作目标
+      </Button>
+    </form>
+  );
+}
+
+export function WorkspaceAgentFileCard({ record }: { record: Coordinator }) {
+  const [open, setOpen] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const queryClient = useQueryClient();
+  const file = useQuery({
+    queryKey: ['workspace-agent-file', record.id, record.workspaceAgentFile?.fileRevision],
+    enabled: open,
+    queryFn: async () => (await getCoordinationClient()).getWorkspaceAgentFile({ id: record.id }),
+  });
+  const metadata = record.workspaceAgentFile;
+  return (
+    <section
+      className="space-y-3 rounded-lg border border-border bg-background-secondary p-3"
+      aria-labelledby="workspace-agent-file-title"
+    >
+      <div className="flex items-start gap-3">
+        <FileLock2 className="mt-0.5 size-4 shrink-0 text-foreground-muted" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <h3 id="workspace-agent-file-title" className="text-sm font-medium">
+            工作区系统上下文 · AGENTS.md
+          </h3>
+          <p className="mt-1 text-xs text-foreground-muted">
+            Emdash 自动生成并保护。每次新执行启动前都会注入完整内容；请通过工作区设置修改来源。
+          </p>
+          {metadata ? (
+            <p className="mt-2 text-xs text-foreground-muted">
+              revision {metadata.fileRevision} · 更新于{' '}
+              {new Date(metadata.generatedAt).toLocaleString()} · 摘要{' '}
+              <span className="font-mono">{metadata.contentDigest.slice(0, 12)}</span>
+            </p>
+          ) : (
+            <p className="mt-2 text-xs text-foreground-muted">首次打开时会校验并生成。</p>
+          )}
+          {metadata?.lastRepairAt && (
+            <p className="mt-1 text-xs text-amber-600" role="status">
+              已在 {new Date(metadata.lastRepairAt).toLocaleString()} 自动修复：
+              {metadata.lastRepairReason === 'missing'
+                ? '文件缺失'
+                : metadata.lastRepairReason === 'permissions'
+                  ? '只读权限被改变'
+                  : '内容摘要不匹配'}
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="secondary" size="sm" onClick={() => setOpen(true)}>
+          查看受保护内容
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={regenerating}
+          onClick={() => {
+            setRegenerating(true);
+            void getCoordinationClient()
+              .then((client) => client.regenerateWorkspaceAgentFile({ id: record.id }))
+              .then(() => {
+                toast.success('工作区系统上下文已重新生成');
+                return queryClient.invalidateQueries({
+                  queryKey: ['workspace-agent-file', record.id],
+                });
+              })
+              .catch((error) =>
+                toast.error('无法重新生成工作区系统上下文', { description: String(error) })
+              )
+              .finally(() => setRegenerating(false));
+          }}
+        >
+          <RefreshCw className={regenerating ? 'animate-spin' : undefined} aria-hidden="true" />
+          重新生成
+        </Button>
+      </div>
+      <Sheet.Root open={open} onOpenChange={setOpen}>
+        <Sheet.Content side="right" className="flex w-full max-w-3xl flex-col gap-0 p-0">
+          <Sheet.Header>
+            <Sheet.Title>受保护的 AGENTS.md</Sheet.Title>
+            <p className="text-sm text-foreground-muted">
+              此文件为只读系统上下文，修改工作区设置后会自动更新。
+            </p>
+          </Sheet.Header>
+          <Sheet.Body className="min-h-0 flex-1 overflow-auto">
+            {file.isPending ? (
+              <p className="text-sm text-foreground-muted">正在校验文件…</p>
+            ) : file.isError ? (
+              <p role="alert" className="text-destructive text-sm">
+                无法读取工作区系统上下文：{String(file.error)}
+              </p>
+            ) : (
+              <pre className="rounded-lg bg-background-tertiary-1 p-4 text-xs leading-6 break-words whitespace-pre-wrap select-text">
+                {file.data?.content}
+              </pre>
+            )}
+          </Sheet.Body>
+        </Sheet.Content>
+      </Sheet.Root>
+    </section>
+  );
+}
+
+export const ProjectAccessSettings = observer(function ProjectAccessSettings({
   record,
 }: {
   record: Coordinator;
@@ -1491,7 +1640,7 @@ const ProjectAccessSettings = observer(function ProjectAccessSettings({
   );
 });
 
-function WorkspaceMigrationSettings({ record }: { record: Coordinator }) {
+export function WorkspaceMigrationSettings({ record }: { record: Coordinator }) {
   const [saving, setSaving] = useState(false);
   const standalone = isMainAgentHostProject(record.projectId);
   if (standalone && !record.migratedFromId) return null;
@@ -1547,7 +1696,7 @@ function WorkspaceMigrationSettings({ record }: { record: Coordinator }) {
   );
 }
 
-const ResultNotificationSettings = observer(function ResultNotificationSettings({
+export const ResultNotificationSettings = observer(function ResultNotificationSettings({
   record,
 }: {
   record: Coordinator;

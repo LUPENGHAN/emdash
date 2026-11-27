@@ -473,6 +473,37 @@ it('prepares document-only storage without consulting an unavailable Agent or mo
   expect(test.dependencies.startConversation).not.toHaveBeenCalled();
 });
 
+it('prepares a code Task without resolving or starting an Agent when start is false', async () => {
+  const test = await setup();
+  const getAgentSettings = vi.fn(async () => {
+    throw new Error('Agent configuration unavailable');
+  });
+  const getAcpOptions = vi.fn(async () => {
+    throw new Error('ACP unavailable');
+  });
+  const service = createBackendTaskDelegation({
+    ...test.dependencies,
+    getAgentSettings,
+    getAcpOptions,
+  });
+  const params = await service.resources.prepare(
+    { ...test.caller, providerId: 'unavailable-agent' },
+    {
+      kind: 'create_task',
+      name: 'Task only',
+      prompt: 'Save this for a later Worker run',
+      start: false,
+      model: 'missing-model',
+    },
+    { taskId: 'task-only', conversationId: 'unused' }
+  );
+  expect(params.workspaceConfig.git.kind).toBe('create-branch');
+  expect(params.taskConfig.initialConversation).toBeUndefined();
+  expect(getAgentSettings).not.toHaveBeenCalled();
+  expect(getAcpOptions).not.toHaveBeenCalled();
+  expect(test.dependencies.startConversation).not.toHaveBeenCalled();
+});
+
 it('opens a directory main on its registered workspace without Git reads or allowing code delegation', async () => {
   const test = await setup({ directory: true });
   const attached = test.dependencies.projects.requireAttached(test.caller.projectId);

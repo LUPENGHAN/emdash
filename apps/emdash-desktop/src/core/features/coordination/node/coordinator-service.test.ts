@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { localBranchRefSchema } from '@emdash/core/runtimes/git/api';
 import { deferred } from '@emdash/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,6 +11,7 @@ import type { ManagementDocument } from '../api/documents';
 import type { Coordinator, TaskResult, DocumentStorage } from '../api/types';
 import { CoordinatorService } from './coordinator-service';
 import { createSelectionResolver } from './selection-resolver';
+import { WorkspaceAgentFiles } from './workspace-agent-files';
 
 function setup() {
   const records = new Map<string, Coordinator>();
@@ -61,7 +65,11 @@ function setup() {
       }),
     },
     getTask: vi.fn<ConstructorParameters<typeof CoordinatorService>[0]['getTask']>(async (id) => {
-      const main = [...records.values()].find((record) => record.taskId === id);
+      const main = [...records.values()].find(
+        (record) =>
+          record.legacyRuntime?.taskId === id ||
+          Object.values(record.agentRuns ?? {}).some((run) => run.taskId === id)
+      );
       if (main)
         return {
           id,
@@ -90,13 +98,15 @@ function setup() {
       deleteCoordinationTask: vi.fn(async () => {}),
     },
     resources: () => resources,
-    defaultAgent: async () => 'claude',
-    resolveSelection: createSelectionResolver({
-      defaultAgent: async () => 'claude',
-      getAgentSettings: async () => undefined,
-      getProviders: async () => [],
-      getModels: async () => [],
-    }),
+    defaultAgent: vi.fn(async () => 'claude'),
+    resolveSelection: vi.fn(
+      createSelectionResolver({
+        defaultAgent: async () => 'claude',
+        getAgentSettings: async () => undefined,
+        getProviders: async () => [],
+        getModels: async () => [],
+      })
+    ),
     assertProjectAvailable: vi.fn(async () => {}),
     getConversation: vi.fn<ConstructorParameters<typeof CoordinatorService>[0]['getConversation']>(
       async () => null
@@ -143,6 +153,46 @@ async function assigned(test: ReturnType<typeof setup>, autoResumeResults = true
     await test.service.bindConversation(record.id, record.conversationId, true);
   }
   return record;
+}
+
+async function seedLegacyRuntime(
+  test: ReturnType<typeof setup>,
+  record: Coordinator,
+  workspaceConfig: Awaited<ReturnType<DelegationResources['prepare']>>['workspaceConfig'] = {
+    version: '2',
+    git: {
+      kind: 'create-branch',
+      branchName: 'legacy-main',
+      fromBranch: { type: 'local', branch: 'main' },
+    },
+    workspace: { kind: 'new-worktree' },
+  }
+) {
+  const taskId = `legacy:${record.id}`;
+  const conversationId = randomUUID();
+  const params = await test.resources.prepare(
+    caller(record),
+    { kind: 'create_task', name: record.name, projectId: record.projectId },
+    { taskId, conversationId, role: 'coordination' }
+  );
+  params.workspaceConfig = workspaceConfig;
+  const legacy = {
+    ...structuredClone(record),
+    version: '14' as const,
+    taskId,
+    conversationId,
+    primary: { agent: 'claude' },
+    delegationDefaults: {},
+    params,
+    compatibilityRuntimeState: 'provisioned' as const,
+  };
+  delete (legacy as Partial<Coordinator>).legacyRuntime;
+  delete (legacy as Partial<Coordinator>).conversations;
+  delete (legacy as Partial<Coordinator>).agentRuns;
+  delete (legacy as Partial<Coordinator>).inboxConversationId;
+  delete (legacy as Partial<Coordinator>).notificationConversationId;
+  test.records.set(record.id, legacy as unknown as Coordinator);
+  return { taskId, conversationId, params };
 }
 
 describe('main agent coordination', () => {
@@ -200,21 +250,219 @@ describe('main agent coordination', () => {
     expect((await test.service.list())[0]?.name).toBe('主任务工作区');
   });
 
-  it('opens a passive coordination runtime without creating or starting a conversation', async () => {
+  it('opens a workspace without creating a task, worktree or conversation', async () => {
     const test = setup();
     const first = await test.service.openProject('project');
     await new CoordinatorService(test.deps).openProject('project');
-    expect(test.resources.create).toHaveBeenCalledOnce();
-    expect(first.params?.taskConfig.role).toBe('coordination');
-    expect(first.params?.workspaceConfig.git).toMatchObject({
-      kind: 'management',
-      branchName: `emdash/manage/${first.taskId}`,
-    });
-    expect(first.params?.taskConfig.initialConversation).toBeUndefined();
+    expect(test.resources.prepare).not.toHaveBeenCalled();
+    expect(test.resources.create).not.toHaveBeenCalled();
+    expect(first.params).toBeUndefined();
+    expect(first.legacyRuntime).toBeUndefined();
+    expect(first.conversations).toEqual({});
+    expect(first.agentRuns).toEqual({});
+    expect(test.resources.activate).not.toHaveBeenCalled();
     expect(test.resources.start).not.toHaveBeenCalled();
+    expect(test.deps.defaultAgent).not.toHaveBeenCalled();
+    expect(test.deps.resolveSelection).not.toHaveBeenCalled();
     const instructions = await test.service.instructionsForTask(first.taskId);
     expect(instructions).toContain('main task workspace');
     expect(instructions).toContain('There is no privileged conversation or lead role');
+  });
+
+  it('creates an empty workspace conversation without resolving or starting a runtime', async () => {
+    const test = setup();
+    const record = await test.service.ensureProject('project');
+    const conversationId = randomUUID();
+    const updated = await test.service.createWorkspaceConversation(record.id, {
+      requestId: conversationId,
+      title: '方案讨论',
+      draft: '先讨论，不启动',
+    });
+    expect(updated.conversations[conversationId]).toMatchObject({
+      title: '方案讨论',
+      state: 'draft',
+      draft: '先讨论，不启动',
+    });
+    expect(test.deps.resolveSelection).not.toHaveBeenCalled();
+    expect(test.resources.prepare).not.toHaveBeenCalled();
+    expect(test.resources.create).not.toHaveBeenCalled();
+    expect(test.resources.start).not.toHaveBeenCalled();
+  });
+
+  it('starts exactly one idempotent Run on the first message and freezes protected context', async () => {
+    const test = setup();
+    const root = await mkdtemp(join(tmpdir(), 'emdash-run-test-'));
+    const stop = vi.fn(async () => {});
+    const service = new CoordinatorService({
+      ...test.deps,
+      agentFiles: new WorkspaceAgentFiles(root),
+      taskControl: { stop },
+    });
+    try {
+      const record = await service.ensureProject('project');
+      const workspaceConversationId = randomUUID();
+      const requestId = randomUUID();
+      await service.createWorkspaceConversation(record.id, {
+        requestId: workspaceConversationId,
+        title: '实现支付重构',
+        draft: '开始执行',
+      });
+      vi.mocked(test.deps.resolveSelection).mockResolvedValue({
+        values: { agent: 'codex', model: 'gpt-test' },
+        sources: { agent: 'selection', model: 'selection' },
+        effortOptions: {},
+        errors: [],
+      });
+      const input = {
+        workspaceConversationId,
+        requestId,
+        prompt: '开始执行',
+        selection: { agent: 'codex', model: 'gpt-test' },
+        permissionMode: 'ask' as const,
+        transport: 'terminal' as const,
+      };
+      const [first, repeated] = await Promise.all([
+        service.startConversationRun(record.id, input),
+        service.startConversationRun(record.id, input),
+      ]);
+      expect(repeated.id).toBe(first.id);
+      expect(first).toMatchObject({
+        state: 'running',
+        requestId,
+        snapshot: {
+          agent: 'codex',
+          model: 'gpt-test',
+          permissionMode: 'ask',
+          transport: 'terminal',
+          fileRevision: 1,
+        },
+      });
+      expect(first.snapshot.contentDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(test.resources.prepare).toHaveBeenCalledOnce();
+      expect(test.resources.create).toHaveBeenCalledOnce();
+      expect(test.resources.start).toHaveBeenCalledOnce();
+      await expect(
+        service.startConversationRun(record.id, { ...input, prompt: '不同内容' })
+      ).rejects.toThrow('不同的 Agent Run 参数');
+      expect(test.resources.start).toHaveBeenCalledOnce();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a draft on a runtime conflict and retries a failed launch without duplicate tasks', async () => {
+    const test = setup();
+    const root = await mkdtemp(join(tmpdir(), 'emdash-run-retry-'));
+    const service = new CoordinatorService({
+      ...test.deps,
+      agentFiles: new WorkspaceAgentFiles(root),
+    });
+    try {
+      const record = await service.ensureProject('project');
+      const workspaceConversationId = randomUUID();
+      await service.createWorkspaceConversation(record.id, {
+        requestId: workspaceConversationId,
+        title: '保留草稿',
+        draft: '不要丢失',
+      });
+      vi.mocked(test.deps.resolveSelection).mockResolvedValueOnce({
+        values: { agent: 'codex' },
+        sources: {},
+        effortOptions: {},
+        errors: ['所选模型不可用。'],
+      });
+      const requestId = randomUUID();
+      const input = {
+        workspaceConversationId,
+        requestId,
+        prompt: '不要丢失',
+        selection: { agent: 'codex', model: 'missing' },
+        permissionMode: 'full' as const,
+        transport: 'chat' as const,
+      };
+      await expect(service.startConversationRun(record.id, input)).rejects.toThrow('草稿已保留');
+      expect((await service.open(record.id)).conversations[workspaceConversationId]?.draft).toBe(
+        '不要丢失'
+      );
+      vi.mocked(test.deps.resolveSelection).mockResolvedValue({
+        values: { agent: 'codex', model: 'fixed' },
+        sources: {},
+        effortOptions: {},
+        errors: [],
+      });
+      const retryInput = {
+        ...input,
+        requestId: randomUUID(),
+        selection: { agent: 'codex', model: 'fixed' },
+      };
+      vi.mocked(test.resources.start).mockRejectedValueOnce(new Error('process crashed'));
+      await expect(service.startConversationRun(record.id, retryInput)).rejects.toThrow(
+        'process crashed'
+      );
+      expect((await service.open(record.id)).conversations[workspaceConversationId]?.draft).toBe(
+        '不要丢失'
+      );
+      const recovered = await service.startConversationRun(record.id, retryInput);
+      expect(recovered.state).toBe('running');
+      expect(test.resources.create).toHaveBeenCalledOnce();
+      expect(test.resources.start).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('stops and controlled-restarts a Run while preserving its immutable selection snapshot', async () => {
+    const test = setup();
+    const root = await mkdtemp(join(tmpdir(), 'emdash-run-control-'));
+    const stop = vi.fn(async () => {});
+    const service = new CoordinatorService({
+      ...test.deps,
+      agentFiles: new WorkspaceAgentFiles(root),
+      taskControl: { stop },
+    });
+    try {
+      const record = await service.ensureProject('project');
+      const workspaceConversationId = randomUUID();
+      await service.createWorkspaceConversation(record.id, {
+        requestId: workspaceConversationId,
+        title: '运行控制',
+      });
+      vi.mocked(test.deps.resolveSelection).mockResolvedValue({
+        values: { agent: 'opencode', model: 'frozen-model', effort: 'high' },
+        sources: {},
+        effortOptions: {},
+        errors: [],
+      });
+      const started = await service.startConversationRun(record.id, {
+        workspaceConversationId,
+        requestId: randomUUID(),
+        prompt: '执行',
+        selection: { agent: 'opencode', model: 'frozen-model', effort: 'high' },
+        permissionMode: 'full',
+        transport: 'terminal',
+      });
+      const snapshot = structuredClone(started.snapshot);
+      const stopped = await service.stopAgentRun(record.id, started.id);
+      expect(stopped.state).toBe('stopped');
+      expect(stop).toHaveBeenCalledWith(started.taskId, started.projectId);
+      const restartRequestId = randomUUID();
+      const restarted = await service.restartAgentRun(record.id, started.id, restartRequestId);
+      expect(restarted.id).not.toBe(started.id);
+      expect(restarted.taskId).toBe(started.taskId);
+      expect(restarted.snapshot).toMatchObject({
+        ...snapshot,
+        frozenAt: expect.any(Number),
+      });
+      expect(restarted.snapshot.agent).toBe(snapshot.agent);
+      expect(restarted.snapshot.model).toBe(snapshot.model);
+      expect(await service.restartAgentRun(record.id, started.id, restartRequestId)).toEqual(
+        restarted
+      );
+      expect(test.resources.start).toHaveBeenCalledTimes(2);
+      expect(await service.listAgentRuns(record.id)).toHaveLength(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('attaches delegated tasks to one coordinator and exposes worker instructions', async () => {
@@ -226,6 +474,56 @@ describe('main agent coordination', () => {
     });
     expect(await test.service.instructionsForTask('worker-task')).toContain('submit_task_result');
     expect(await test.service.instructionsForTask('ordinary-task')).toBeUndefined();
+  });
+
+  it('records a delegated Worker in the same authoritative Agent Run registry', async () => {
+    const test = setup();
+    const record = await test.service.ensureProject('project');
+    await test.service.registerDelegation(
+      caller(record),
+      {
+        id: 'worker-with-agent',
+        projectId: 'project',
+        taskConfig: {
+          version: '1',
+          name: 'Worker with Agent',
+          initialConversation: {
+            id: 'worker-conversation',
+            provider: 'claude',
+            type: 'pty',
+            modelSource: null,
+            effort: null,
+            autoApprove: false,
+            initialPrompt: 'Implement',
+          },
+        },
+        workspaceConfig: {
+          version: '2',
+          git: { kind: 'none' },
+          workspace: { kind: 'new-worktree' },
+        },
+      },
+      [],
+      [],
+      [],
+      undefined,
+      'worker-request'
+    );
+    const starting = await test.service.listAgentRuns(record.id);
+    expect(starting).toHaveLength(1);
+    expect(starting[0]).toMatchObject({
+      requestId: 'worker-request',
+      owner: { kind: 'task', taskId: 'worker-with-agent' },
+      state: 'starting',
+      snapshot: { agent: 'claude', transport: 'terminal', permissionMode: 'ask' },
+    });
+    await test.service.markAgentRunStarted('worker-with-agent');
+    expect((await test.service.listAgentRuns(record.id))[0]?.state).toBe('running');
+    await test.service.markAgentRunFailed('worker-with-agent', new Error('exited'));
+    expect((await test.service.listAgentRuns(record.id))[0]).toMatchObject({
+      state: 'failed',
+      error: 'exited',
+    });
   });
 
   it('persists results for review, deduplicates submission and acknowledges delivery', async () => {
@@ -472,7 +770,7 @@ describe('main agent coordination', () => {
     expect(await test.service.getByTask(record.taskId)).toEqual(record);
   });
 
-  it('switches the result receiver without changing its identity, tasks or confirmed events', async () => {
+  it('switches the fallback notification receiver without rewriting frozen task routes', async () => {
     const test = setup();
     const record = await assigned(test);
     const worker = caller(record, 'worker-task');
@@ -494,18 +792,20 @@ describe('main agent coordination', () => {
     await test.service.deliverPending(record.id);
     expect(switched.id).toBe(record.id);
     expect(switched.taskId).toBe(record.taskId);
-    expect(switched.conversationId).toBe('replacement-main');
-    expect(switched.primary).toEqual({ agent: 'codex' });
+    expect(switched.conversationId).toBe(record.conversationId);
+    expect(switched.notificationConversationId).toBe('replacement-main');
+    expect(switched.primary).toEqual({});
     expect(switched.tasks[worker.taskId].resultVersion).toBe(2);
     expect(test.deps.deliver).toHaveBeenCalledOnce();
-    expect(test.deps.deliver.mock.calls[0][0].conversationId).toBe('replacement-main');
+    expect(test.deps.deliver.mock.calls[0][4]).toBe(record.conversationId);
     expect(test.deps.deliver.mock.calls[0][1]).toBe(second.eventId);
     await test.service.acknowledge(caller(record), [second.eventId]);
     await test.service.acknowledge({ ...caller(record), conversationId: 'replacement-main' }, [
       second.eventId,
     ]);
     const saved = await new CoordinatorService(test.deps).getByTask(record.taskId);
-    expect(saved?.conversationId).toBe('replacement-main');
+    expect(saved?.conversationId).toBe(record.conversationId);
+    expect(saved?.notificationConversationId).toBe('replacement-main');
     expect(saved?.events.every((event) => event.state === 'acknowledged')).toBe(true);
   });
 
@@ -615,11 +915,11 @@ describe('main agent coordination', () => {
     const test = setup();
     const record = await test.service.ensureProject('project');
     test.records.set(record.id, { ...record, version: '1' } as unknown as Coordinator);
-    expect((await test.service.ensureProject('project')).version).toBe('13');
+    expect((await test.service.ensureProject('project')).version).toBe('15');
     await test.service.update(record.id, {
       projectAccess: { mode: 'selected', projectIds: ['project'] },
     });
-    expect(test.records.get(record.id)?.version).toBe('13');
+    expect(test.records.get(record.id)?.version).toBe('15');
     test.records.set(record.id, { ...record, version: '99' } as unknown as Coordinator);
     await expect(test.service.update(record.id, { projectIds: [] })).rejects.toThrow(
       'future-version'
@@ -646,6 +946,8 @@ describe('main agent coordination', () => {
     expect(one.projectIds).toEqual(['other']);
     expect(one.taskId).not.toBe(project.taskId);
     expect(test.resources.prepare).not.toHaveBeenCalled();
+    expect(test.deps.defaultAgent).not.toHaveBeenCalled();
+    expect(test.deps.resolveSelection).not.toHaveBeenCalled();
     expect(
       (await test.service.list()).filter((record) => record.kind === 'cross-project')
     ).toHaveLength(1);
@@ -668,6 +970,76 @@ describe('main agent coordination', () => {
     expect(record.projectIds).toEqual([]);
     expect(ensureMainAgentHostProject).toHaveBeenCalledOnce();
     expect(test.deps.assertProjectAvailable).toHaveBeenCalledWith('main-agent-host');
+  });
+
+  it('persists, injects, updates and repairs the protected workspace AGENTS.md', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'emdash-coordinator-context-'));
+    try {
+      const test = setup();
+      const service = new CoordinatorService({
+        ...test.deps,
+        ensureMainAgentHostProject: async () => 'main-agent-host',
+        agentFiles: new WorkspaceAgentFiles(root),
+      });
+      const record = await service.createCrossProject({
+        id: 'protected-context',
+        name: '跨仓库交付',
+        purpose: '完成端到端交付',
+        projectIds: ['portal'],
+      });
+      const first = await service.getWorkspaceAgentFile(record.id);
+      expect(first.metadata.fileRevision).toBe(1);
+      expect(first.content).toContain('完成端到端交付');
+      await expect(service.createDocument(record.id, 'AGENTS.md')).rejects.toThrow(
+        'protected-workspace-system-file'
+      );
+      await expect(
+        service.writeDocument(record.id, { path: 'AGENTS.md', content: 'override' })
+      ).rejects.toThrow('protected-workspace-system-file');
+      await expect(
+        service.commitDocuments(record.id, {
+          paths: ['AGENTS.md'],
+          message: 'override',
+          expectedRevision: 'a'.repeat(40),
+        })
+      ).rejects.toThrow('protected-workspace-system-file');
+      expect(await service.instructionsForTask(record.taskId)).toContain(
+        '<emdash-workspace-agents file_revision="1"'
+      );
+      await service.registerDelegation(caller(record), {
+        id: 'protected-context-worker',
+        projectId: 'portal',
+        taskConfig: { version: '1', name: '实现上下文注入' },
+        workspaceConfig: {
+          version: '2',
+          git: { kind: 'none' },
+          workspace: { kind: 'new-worktree' },
+        },
+      });
+      expect(await service.instructionsForTask('protected-context-worker')).toContain(
+        first.metadata.contentDigest
+      );
+      expect(
+        (await service.getByTask(record.taskId))?.tasks['protected-context-worker'].workspaceContext
+      ).toEqual({
+        fileRevision: first.metadata.fileRevision,
+        contentDigest: first.metadata.contentDigest,
+      });
+
+      await service.update(record.id, { name: '跨仓库交付第二阶段' });
+      const second = await service.getWorkspaceAgentFile(record.id);
+      expect(second.metadata.fileRevision).toBe(2);
+      expect(second.content).toContain('跨仓库交付第二阶段');
+
+      await chmod(second.absolutePath, 0o600);
+      await writeFile(second.absolutePath, 'external edit', 'utf8');
+      const repaired = await service.getWorkspaceAgentFile(record.id);
+      expect(repaired.metadata.fileRevision).toBe(2);
+      expect(repaired.metadata.lastRepairReason).toBe('digest-mismatch');
+      expect(repaired.content).toContain('跨仓库交付第二阶段');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('migrates a legacy project workspace to the management repository and can roll it back', async () => {
@@ -868,7 +1240,7 @@ describe('main agent coordination', () => {
     expect(preview).toMatchObject({
       coordinatorId: main.id,
       staleTaskCount: 0,
-      mainTask: { taskId: main.taskId, hasWorktree: true },
+      mainTask: null,
       childTasks: [{ taskId: 'worker-task', hasDeletableBranch: true }],
     });
 
@@ -882,11 +1254,7 @@ describe('main agent coordination', () => {
       deleteBranch: true,
       deleteConversations: true,
     });
-    expect(test.deps.taskDeletion.deleteCoordinationTask).toHaveBeenCalledWith(
-      'project',
-      main.taskId,
-      { deleteWorktree: true, deleteBranch: true, deleteConversations: true }
-    );
+    expect(test.deps.taskDeletion.deleteCoordinationTask).not.toHaveBeenCalled();
     expect(test.records.has(main.id)).toBe(false);
   });
 
@@ -900,7 +1268,7 @@ describe('main agent coordination', () => {
     });
 
     expect(test.deps.taskDeletion.deleteTask).not.toHaveBeenCalled();
-    expect(test.deps.taskDeletion.deleteCoordinationTask).toHaveBeenCalledOnce();
+    expect(test.deps.taskDeletion.deleteCoordinationTask).not.toHaveBeenCalled();
     expect(test.records.has(main.id)).toBe(false);
   });
 
@@ -1297,17 +1665,14 @@ describe('main agent coordination', () => {
     expect(preview.values.agent).toBe('claude');
   });
 
-  it('keeps delegation defaults independent of the main conversation', async () => {
+  it('does not persist workspace-level delegation defaults', async () => {
     const test = setup();
     const record = await test.service.ensureProject('project');
     await test.service.update(record.id, {
       delegationDefaults: { agent: 'codex', effort: 'high', model: 'code' },
     });
-    expect(await test.service.defaultsForCaller(caller(record))).toMatchObject({
-      agent: 'codex',
-      effort: 'high',
-    });
-    expect((await test.service.getByTask(record.taskId))?.primary.agent).toBe('claude');
+    expect(await test.service.defaultsForCaller(caller(record))).toEqual({ agent: 'claude' });
+    expect((await test.service.getByTask(record.taskId))?.primary.agent).toBeUndefined();
   });
 });
 
@@ -1518,45 +1883,56 @@ it('allows explicit user handling of an undelivered result without completing or
 it('preserves a legacy main checkout until its separate document migration runs', async () => {
   const test = setup();
   const first = await test.service.openProject('project');
-  const saved = test.records.get(first.id);
-  if (!saved?.params) throw new Error('Missing main runtime');
-  saved.params.workspaceConfig.git = {
+  const legacy = await seedLegacyRuntime(test, first);
+  legacy.params.workspaceConfig.git = {
     kind: 'create-branch',
     branchName: `emdash/manage/${first.taskId}`,
     fromBranch: { type: 'local', branch: 'main' },
   };
-  test.records.set(first.id, { ...saved, version: '4' } as unknown as Coordinator);
+  const raw = test.records.get(first.id)!;
+  raw.params = legacy.params;
+  test.records.set(first.id, { ...raw, version: '4' } as unknown as Coordinator);
   vi.mocked(test.resources.prepare).mockClear();
   vi.mocked(test.resources.create).mockClear();
   const reopened = await new CoordinatorService(test.deps).open(first.id);
-  expect(reopened.version).toBe('13');
-  expect(reopened.params?.workspaceConfig.git).toEqual(saved.params.workspaceConfig.git);
-  expect(reopened.taskId).toBe(first.taskId);
-  expect(reopened.conversationId).toBe(first.conversationId);
+  expect(reopened.version).toBe('15');
+  expect(reopened.legacyRuntime?.params?.workspaceConfig.git).toEqual(
+    legacy.params.workspaceConfig.git
+  );
+  expect(reopened.taskId).toBe(legacy.taskId);
+  expect(reopened.conversationId).toBe(legacy.conversationId);
+  expect(reopened.runtimeMigrationAudit).toMatchObject({
+    targetVersion: '15',
+    legacyRuntimePreserved: true,
+    legacyConversationBindingsPreserved: 1,
+  });
   expect(test.resources.prepare).not.toHaveBeenCalled();
   expect(test.resources.create).not.toHaveBeenCalled();
+  await test.service.update(first.id, { purpose: '触发只写 v15' });
+  const persisted = test.records.get(first.id) as Coordinator & Record<string, unknown>;
+  expect(persisted.version).toBe('15');
+  expect(persisted).not.toHaveProperty('taskId');
+  expect(persisted).not.toHaveProperty('conversationId');
+  expect(persisted).not.toHaveProperty('primary');
+  expect(persisted).not.toHaveProperty('delegationDefaults');
+  expect(persisted).not.toHaveProperty('params');
 });
 
 it('preserves a directory main workspace and its conversation across opening and service recovery', async () => {
   const test = setup();
   const record = await test.service.ensureProject('directory');
-  const params = await test.resources.prepare(
-    caller(record),
-    { kind: 'create_task', name: record.name, projectId: record.projectId },
-    { taskId: record.taskId, conversationId: record.conversationId, role: 'coordination' }
-  );
-  params.workspaceConfig = {
+  const legacy = await seedLegacyRuntime(test, record, {
     version: '2',
     git: { kind: 'none' },
     workspace: { kind: 'repository-instance', workspaceId: 'directory-root' },
-  };
-  vi.mocked(test.resources.prepare).mockResolvedValue(params);
+  });
+  vi.mocked(test.resources.prepare).mockClear();
   const first = await test.service.open(record.id);
   const restored = await new CoordinatorService(test.deps).open(record.id);
-  expect(first.params?.workspaceConfig).toEqual(params.workspaceConfig);
+  expect(first.legacyRuntime?.params?.workspaceConfig).toEqual(legacy.params.workspaceConfig);
   expect(restored).toEqual(first);
-  expect(first.params?.taskConfig.initialConversation?.initialQueue).toBeUndefined();
-  expect(test.resources.create).toHaveBeenCalledOnce();
+  expect(first.legacyRuntime?.params?.taskConfig.initialConversation?.initialQueue).toBeUndefined();
+  expect(test.resources.create).not.toHaveBeenCalled();
   expect(test.resources.start).not.toHaveBeenCalled();
 });
 
@@ -1564,14 +1940,13 @@ describe('management document authorization', () => {
   it('cancels an incomplete storage setup without contacting its unavailable host or clearing ready documents', async () => {
     const test = setup();
     const main = await test.service.openProject('directory');
-    const saved = test.records.get(main.id);
-    if (!saved?.params) throw new Error('Missing main runtime');
-    saved.params.workspaceConfig = {
+    const legacy = await seedLegacyRuntime(test, main, {
       version: '2',
       git: { kind: 'none' },
       workspace: { kind: 'repository-instance', workspaceId: 'directory-root' },
-    };
-    const sourceParams = structuredClone(saved.params);
+    });
+    const saved = await test.service.open(main.id);
+    const sourceParams = structuredClone(legacy.params);
     const storage: DocumentStorage = {
       projectId: 'unavailable-project',
       taskId: 'pending-documents',
@@ -1589,7 +1964,7 @@ describe('management document authorization', () => {
       },
     };
     saved.documentStorage = storage;
-    test.records.set(saved.id, saved);
+    await test.deps.store.setOrThrow(saved.id, saved);
     vi.mocked(test.resources.activate).mockClear();
     await expect(test.service.cancelDocumentStorageSetup(main.id, 'superseded')).rejects.toThrow(
       'changed'
@@ -1597,7 +1972,7 @@ describe('management document authorization', () => {
     const cancelled = await test.service.cancelDocumentStorageSetup(main.id, storage.taskId);
     expect(cancelled.documentStorage).toBeUndefined();
     expect(cancelled.documentStorageHistory).toEqual([storage]);
-    expect(cancelled.params).toEqual(sourceParams);
+    expect(cancelled.legacyRuntime?.params).toEqual(sourceParams);
     expect(test.resources.activate).not.toHaveBeenCalled();
     expect(test.resources.start).not.toHaveBeenCalled();
     const repeated = await test.service.cancelDocumentStorageSetup(main.id, storage.taskId);
@@ -1611,14 +1986,12 @@ describe('management document authorization', () => {
   it('sets up independent Git storage for a directory main, resuming the same resources after interruption', async () => {
     const test = setup();
     const main = await test.service.openProject('directory');
-    const saved = test.records.get(main.id);
-    if (!saved?.params) throw new Error('Missing main runtime');
-    saved.params.workspaceConfig = {
+    await seedLegacyRuntime(test, main, {
       version: '2',
       git: { kind: 'none' },
       workspace: { kind: 'repository-instance', workspaceId: 'directory-root' },
-    };
-    test.records.set(saved.id, saved);
+    });
+    const saved = await test.service.open(main.id);
     const original = structuredClone(saved);
     vi.mocked(test.resources.prepare).mockImplementation(async (_caller, request, ids) => ({
       id: ids.taskId,
@@ -1648,15 +2021,15 @@ describe('management document authorization', () => {
     });
     expect(restored.documentStorage?.params.taskConfig.role).toBe('coordination');
     expect(restored.documentStorage?.params.taskConfig.initialConversation).toBeUndefined();
-    expect(restored.params).toEqual(original.params);
+    expect(restored.legacyRuntime?.params).toEqual(original.legacyRuntime?.params);
     expect(restored.taskId).toBe(original.taskId);
     expect(restored.conversationId).toBe(original.conversationId);
     expect(restored.tasks).toEqual(original.tasks);
-    expect(test.resources.create).toHaveBeenCalledTimes(2);
+    expect(test.resources.create).toHaveBeenCalledOnce();
     expect(test.resources.prepare).toHaveBeenCalledTimes(2);
     expect(test.resources.start).not.toHaveBeenCalled();
     await restarted.createDocumentStorage(main.id, 'git-project');
-    expect(test.resources.create).toHaveBeenCalledTimes(2);
+    expect(test.resources.create).toHaveBeenCalledOnce();
     test.deps.assertProjectAvailable.mockImplementation(async (id?: string) => {
       if (id === 'git-project') throw new Error('Storage project archived');
     });
@@ -1701,6 +2074,8 @@ describe('management document authorization', () => {
   it('requires migration rather than replacing a management checkout with empty storage', async () => {
     const test = setup();
     const main = await test.service.openProject('project');
+    await seedLegacyRuntime(test, main);
+    vi.mocked(test.resources.prepare).mockClear();
     const prepared = vi.mocked(test.resources.prepare).mock.calls.length;
     await expect(test.service.createDocumentStorage(main.id, 'other-project')).rejects.toThrow(
       'migration'
@@ -1922,7 +2297,7 @@ it('stores a selected document version once when implicit and explicit reference
   ).resolves.toMatchObject({ content: 'Selected' });
 });
 
-it('reads document location and creates a file without reactivating an initialized main workspace', async () => {
+it('uses explicit document storage without provisioning a hidden workspace runtime', async () => {
   const { deps, resources } = setup();
   const describe = vi.fn();
   const create = vi.fn();
@@ -1931,16 +2306,32 @@ it('reads document location and creates a file without reactivating an initializ
     documents: { describe, create, read: vi.fn() },
   });
   const main = await service.openProject('project');
+  vi.mocked(resources.prepare).mockImplementationOnce(async (_caller, request, ids) => ({
+    id: ids.taskId,
+    projectId: request.projectId!,
+    taskConfig: { version: '1', name: request.name, role: 'coordination' },
+    workspaceConfig: {
+      version: '2',
+      git: { kind: 'management', branchName: `emdash/manage/${ids.taskId}` },
+      workspace: { kind: 'new-worktree' },
+    },
+  }));
+  await service.createDocumentStorage(main.id, 'project');
   vi.mocked(resources.activate).mockClear();
   await service.documentWorkspace(main.id);
   await service.createDocument(main.id, 'plan.md');
-  expect(describe).toHaveBeenCalledWith(main);
-  expect(create).toHaveBeenCalledWith(main, 'plan.md');
+  expect(describe).toHaveBeenCalledWith(
+    expect.objectContaining({ id: main.id, documentStorage: expect.any(Object) })
+  );
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({ id: main.id, documentStorage: expect.any(Object) }),
+    'plan.md'
+  );
   expect(resources.activate).not.toHaveBeenCalled();
   expect(resources.start).not.toHaveBeenCalled();
 });
 
-it('requires an initialized main workspace for commits without recursively allocating resources', async () => {
+it('requires explicit document storage for commits without allocating a workspace Agent', async () => {
   const { deps, resources } = setup();
   const commit = vi.fn(async () => ({ hash: 'a'.repeat(40) }));
   const service = new CoordinatorService({
@@ -1949,11 +2340,19 @@ it('requires an initialized main workspace for commits without recursively alloc
   });
   const record = await service.ensureProject('project');
   const input = { paths: ['plan.md'], message: 'Save plan', expectedRevision: 'b'.repeat(40) };
-  await expect(service.commitDocuments(record.id, input)).rejects.toThrow(
-    'Open the main task document workspace'
-  );
+  await expect(service.commitDocuments(record.id, input)).rejects.toThrow('document storage');
   expect(resources.prepare).not.toHaveBeenCalled();
-  const opened = await service.open(record.id);
+  vi.mocked(resources.prepare).mockImplementationOnce(async (_caller, request, ids) => ({
+    id: ids.taskId,
+    projectId: request.projectId!,
+    taskConfig: { version: '1', name: request.name, role: 'coordination' },
+    workspaceConfig: {
+      version: '2',
+      git: { kind: 'management', branchName: `emdash/manage/${ids.taskId}` },
+      workspace: { kind: 'new-worktree' },
+    },
+  }));
+  const opened = await service.createDocumentStorage(record.id, 'project');
   vi.mocked(resources.activate).mockClear();
   await expect(service.commitDocuments(record.id, input)).resolves.toEqual({
     hash: 'a'.repeat(40),
@@ -2005,22 +2404,16 @@ it('persists only an explicitly inspected document remote and rejects a changed 
 describe('document migration recovery', () => {
   async function migrationSetup() {
     const test = setup();
-    const main = await test.service.openProject('project');
-    const saved = test.records.get(main.id);
-    if (!saved?.params) throw new Error('Missing source runtime');
-    saved.params.workspaceConfig.git = {
-      kind: 'create-branch',
-      branchName: 'legacy-main',
-      fromBranch: { type: 'local', branch: 'main' },
-    };
-    test.records.set(saved.id, saved);
+    const metadata = await test.service.openProject('project');
+    await seedLegacyRuntime(test, metadata);
+    const main = await test.service.open(metadata.id);
     await test.service.registerDelegation(caller(main), {
       id: 'worker-task',
       projectId: 'project',
       taskConfig: { version: '1', name: 'Worker' },
       workspaceConfig: { version: '2', git: { kind: 'none' }, workspace: { kind: 'new-worktree' } },
     });
-    const original = structuredClone(test.records.get(main.id));
+    const original = structuredClone(await test.service.open(main.id));
     const sourceFiles = new Map([
       ['plans/decision.md', 'selected decision'],
       ['notes/result.md', 'selected result'],
@@ -2139,7 +2532,7 @@ describe('document migration recovery', () => {
       const prepared = await service.prepareDocumentMigration(test.main.id, test.input);
       const migration = prepared.documentMigration;
       if (!migration) throw new Error('Missing migration');
-      expect(test.resources.create).toHaveBeenCalledOnce();
+      expect(test.resources.create).not.toHaveBeenCalled();
       const repeated = await service.prepareDocumentMigration(test.main.id, {
         ...test.input,
         paths: [...test.input.paths].reverse(),
@@ -2177,25 +2570,29 @@ describe('document migration recovery', () => {
       );
       const interrupted = test.records.get(test.main.id);
       expect(interrupted?.documentStorage).toBeUndefined();
-      expect(interrupted?.params).toEqual(test.original?.params);
-      expect(interrupted?.conversationId).toBe(test.original?.conversationId);
+      expect(interrupted?.legacyRuntime?.params).toEqual(test.original?.legacyRuntime?.params);
+      expect(interrupted?.legacyRuntime?.conversationId).toBe(
+        test.original?.legacyRuntime?.conversationId
+      );
       expect(interrupted?.tasks).toEqual(test.original?.tasks);
       expect(interrupted?.documentMigration?.error).toContain('Injected interruption');
       const resumed = await test.service().runDocumentMigration(test.main.id, migration.id);
       expect(resumed.documentMigration?.phase).toBe('complete');
       expect(resumed.documentStorage?.taskId).toBe(migration.target.taskId);
-      expect(resumed.documentStorageHistory?.[0].params).toEqual(test.original?.params);
-      expect(resumed.params).toEqual(test.original?.params);
+      expect(resumed.documentStorageHistory?.[0].params).toEqual(
+        test.original?.legacyRuntime?.params
+      );
+      expect(resumed.legacyRuntime?.params).toEqual(test.original?.legacyRuntime?.params);
       expect(resumed.tasks).toEqual(test.original?.tasks);
       expect(resumed.taskId).toBe(test.main.taskId);
       expect(resumed.conversationId).toBe(test.main.conversationId);
-      expect(test.resources.create).toHaveBeenCalledTimes(2);
+      expect(test.resources.create).toHaveBeenCalledOnce();
       expect(test.resources.prepare).toHaveBeenCalledTimes(2);
       expect(test.resources.start).not.toHaveBeenCalled();
       expect(test.sourceFiles.get('README.md')).toBe('product docs stay with code');
       expect([...test.copiedFiles.keys()].some((path) => path.endsWith('/README.md'))).toBe(false);
       await test.service().runDocumentMigration(test.main.id, migration.id);
-      expect(test.resources.create).toHaveBeenCalledTimes(2);
+      expect(test.resources.create).toHaveBeenCalledOnce();
     }
   );
 
@@ -2208,7 +2605,7 @@ describe('document migration recovery', () => {
     await expect(test.service().runDocumentMigration(test.main.id, migration.id)).rejects.toThrow(
       'Source document changed'
     );
-    expect(test.resources.create).toHaveBeenCalledOnce();
+    expect(test.resources.create).not.toHaveBeenCalled();
     await expect(
       test.service().cancelDocumentMigration(test.main.id, 'superseded')
     ).rejects.toThrow('changed');

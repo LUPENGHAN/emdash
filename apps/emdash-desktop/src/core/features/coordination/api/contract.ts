@@ -21,10 +21,12 @@ import {
 } from './optimization';
 import {
   agentSelectionSchema,
+  agentRunSchema,
   projectAccessSchema,
   resultRoutingPolicySchema,
   workspaceLifecycleSchema,
   workspaceWorkItemSchema,
+  workspaceAgentFileContentSchema,
   type Coordinator,
   type CoordinatorPermanentDeletePreview,
   type CoordinationEvent,
@@ -34,6 +36,58 @@ import {
 
 export const coordinationDomain = 'coordination' as const;
 export const coordinationContract = defineContract({
+  createWorkspaceConversation: procedure({
+    input: z.object({
+      id: z.string(),
+      requestId: z.uuid(),
+      title: z.string().trim().min(1).max(200),
+      draft: z.string().max(200_000).optional(),
+    }),
+    output: z.custom<Coordinator>(),
+  }),
+  updateWorkspaceConversationDraft: procedure({
+    input: z.object({
+      id: z.string(),
+      workspaceConversationId: z.uuid(),
+      draft: z.string().max(200_000),
+    }),
+    output: z.custom<Coordinator>(),
+  }),
+  startConversationRun: procedure({
+    input: z.object({
+      id: z.string(),
+      workspaceConversationId: z.uuid(),
+      requestId: z.string().min(1).max(200),
+      prompt: z.string().trim().min(1).max(200_000),
+      selection: agentSelectionSchema,
+      permissionMode: z.enum(['ask', 'full']).default('ask'),
+      transport: z.enum(['terminal', 'chat']).default('terminal'),
+    }),
+    output: agentRunSchema,
+    callTimeoutMs: 0,
+  }),
+  listAgentRuns: procedure({
+    input: z.object({ id: z.string() }),
+    output: z.array(agentRunSchema),
+  }),
+  stopAgentRun: procedure({
+    input: z.object({ id: z.string(), runId: z.uuid() }),
+    output: agentRunSchema,
+    callTimeoutMs: 0,
+  }),
+  restartAgentRun: procedure({
+    input: z.object({ id: z.string(), runId: z.uuid(), requestId: z.string().min(1).max(200) }),
+    output: agentRunSchema,
+    callTimeoutMs: 0,
+  }),
+  getWorkspaceAgentFile: procedure({
+    input: z.object({ id: z.string() }),
+    output: workspaceAgentFileContentSchema,
+  }),
+  regenerateWorkspaceAgentFile: procedure({
+    input: z.object({ id: z.string() }),
+    output: workspaceAgentFileContentSchema,
+  }),
   cancelDocumentStorageSetup: procedure({
     input: z.object({ id: z.string(), taskId: z.string() }),
     output: z.custom<Coordinator>(),
@@ -196,6 +250,7 @@ export const coordinationContract = defineContract({
     input: z.object({
       id: z.string(),
       name: z.string().trim().min(1).max(100).optional(),
+      purpose: z.string().max(20_000).optional(),
       primary: agentSelectionSchema.optional(),
       delegationDefaults: agentSelectionSchema.optional(),
       projectAccess: projectAccessSchema.optional(),

@@ -3,6 +3,7 @@ import { KeyedMutex } from '@emdash/shared/concurrency';
 import type { AgentCaller, AgentControlResult } from '@core/features/agent-control/api';
 import type { TaskDelegationStatus } from '@core/features/agent-control/api/delegations';
 import type { DelegationResources } from '@core/features/agent-control/api/node/delegation-resources';
+import type { DelegationSelectionSnapshot } from '@core/features/agent-control/api/selection-snapshot';
 import type { CreateTaskParams, Task } from '@core/primitives/tasks/api';
 import type {
   DeletePreflightResult,
@@ -48,9 +49,13 @@ import {
   type WorkspaceLifecycle,
   type WorkspaceWorkItem,
   type WorkspaceProjectImport,
+  type WorkspaceAgentFileContent,
+  type AgentRun,
+  type WorkspaceConversation,
 } from '../api/types';
 import { coordinatorPrincipal, mayAccessProject, mayAccessTask } from './coordinator-access';
 import type { CoordinatorDocuments } from './coordinator-documents';
+import type { WorkspaceAgentFiles } from './workspace-agent-files';
 
 type Dependencies = {
   delegations?: {
@@ -70,6 +75,7 @@ type Dependencies = {
         | 'copyMigrationDocument'
       >
     >;
+  agentFiles?: WorkspaceAgentFiles;
   store: {
     getOrThrow(id: string): Promise<Coordinator | null>;
     setOrThrow(id: string, value: Coordinator): Promise<void>;
@@ -85,6 +91,9 @@ type Dependencies = {
       taskId: string,
       options?: DeleteTaskOptions
     ): Promise<void>;
+  };
+  taskControl?: {
+    stop(taskId: string, projectId: string): Promise<void>;
   };
   resources(): DelegationResources;
   defaultAgent(): Promise<string>;
@@ -157,17 +166,21 @@ export class CoordinatorService {
     return this.locks.runExclusive(id, async () => {
       const saved = await this.deps.store.getOrThrow(id);
       if (saved) return this.parseRecord(saved);
+      const inboxConversationId = randomUUID();
       const record: Coordinator = {
-        version: '13',
+        version: '15',
         id,
         kind: 'project',
         name: '主任务',
         projectId,
         projectIds: [projectId],
-        taskId: randomUUID(),
-        conversationId: randomUUID(),
-        primary: { agent: await this.deps.defaultAgent() },
+        taskId: `workspace:${id}`,
+        conversationId: inboxConversationId,
+        primary: {},
         delegationDefaults: {},
+        conversations: {},
+        agentRuns: {},
+        inboxConversationId,
         autoResumeResults: false,
         resultRoutingPolicy: 'origin-auto',
         tasks: {},
@@ -186,6 +199,318 @@ export class CoordinatorService {
       return record;
     });
   }
+
+  async createWorkspaceConversation(
+    id: string,
+    input: { requestId: string; title: string; draft?: string }
+  ): Promise<Coordinator> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      if (record.deletedAt) throw new Error('请先从废纸篓恢复该工作区。');
+      const existing = record.conversations[input.requestId];
+      if (existing) {
+        if (existing.title !== input.title.trim())
+          throw new Error('该 request_id 已用于不同的工作区对话。');
+        return record;
+      }
+      const now = Date.now();
+      const conversation: WorkspaceConversation = {
+        id: input.requestId,
+        title: input.title.trim(),
+        state: 'draft',
+        ...(input.draft !== undefined && { draft: input.draft }),
+        runIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      record.conversations[conversation.id] = conversation;
+      await this.save(record);
+      return record;
+    });
+  }
+
+  async updateWorkspaceConversationDraft(
+    id: string,
+    workspaceConversationId: string,
+    draft: string
+  ): Promise<Coordinator> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      const conversation = record.conversations[workspaceConversationId];
+      if (!conversation) throw new Error('工作区对话不存在。');
+      conversation.draft = draft;
+      conversation.updatedAt = Date.now();
+      await this.save(record);
+      return record;
+    });
+  }
+
+  async startConversationRun(
+    id: string,
+    input: {
+      workspaceConversationId: string;
+      requestId: string;
+      prompt: string;
+      selection: AgentSelection;
+      permissionMode: 'ask' | 'full';
+      transport: 'terminal' | 'chat';
+    }
+  ): Promise<AgentRun> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      if (record.deletedAt) throw new Error('请先从废纸篓恢复该工作区。');
+      const conversation = record.conversations[input.workspaceConversationId];
+      if (!conversation) throw new Error('工作区对话不存在。');
+      const requestFingerprint = createHash('sha256')
+        .update(
+          JSON.stringify([
+            input.workspaceConversationId,
+            input.prompt,
+            input.selection,
+            input.permissionMode,
+            input.transport,
+          ])
+        )
+        .digest('hex');
+      const existing = Object.values(record.agentRuns).find(
+        (run) => run.requestId === input.requestId
+      );
+      if (existing) {
+        if (existing.requestFingerprint !== requestFingerprint)
+          throw new Error('该 request_id 已用于不同的 Agent Run 参数。');
+        if (existing.state !== 'failed') return existing;
+        if (!existing.launchParams) throw new Error('失败的运行缺少可重试的启动凭据。');
+        const runtime = this.deps.resources();
+        existing.state = 'starting';
+        existing.error = undefined;
+        existing.updatedAt = Date.now();
+        await this.save(record);
+        try {
+          const taskState = await runtime.findTask(existing.taskId, existing.projectId);
+          if (taskState === 'deleted') throw new Error('运行任务已被删除。');
+          if (taskState === 'missing') await runtime.create(existing.launchParams);
+          await runtime.activate(existing.taskId, existing.projectId);
+          await runtime.start(existing.launchParams);
+          existing.state = 'running';
+          existing.updatedAt = Date.now();
+          conversation.state = 'active';
+          conversation.draft = undefined;
+          conversation.error = undefined;
+          conversation.updatedAt = existing.updatedAt;
+          await this.save(record);
+          return existing;
+        } catch (error) {
+          existing.state = 'failed';
+          existing.error = error instanceof Error ? error.message : String(error);
+          existing.updatedAt = Date.now();
+          conversation.state = 'failed';
+          conversation.error = existing.error;
+          conversation.updatedAt = existing.updatedAt;
+          await this.save(record);
+          throw error;
+        }
+      }
+      const resolved = await this.deps.resolveSelection(input.selection);
+      if (resolved.errors.length)
+        throw new Error(`${resolved.errors.join(' ')} 草稿已保留，请更换运行配置后重试。`);
+      const agent = resolved.values.agent;
+      const runId = randomUUID();
+      const taskId = randomUUID();
+      const runtimeConversationId = randomUUID();
+      const runtime = this.deps.resources();
+      const params = await runtime.prepare(
+        {
+          taskId,
+          conversationId: runtimeConversationId,
+          projectId: record.projectId,
+          providerId: agent,
+          title: conversation.title,
+          cwd: null,
+        },
+        {
+          kind: 'create_task',
+          projectId: record.projectId,
+          name: conversation.title,
+          prompt: input.prompt,
+          providerId: agent,
+          ...(resolved.values.model && { model: resolved.values.model }),
+          ...(resolved.values.supplierId && { supplierId: resolved.values.supplierId }),
+          ...(resolved.values.connection && { connection: resolved.values.connection }),
+          ...(resolved.values.effort !== undefined && { effort: resolved.values.effort }),
+          permissionMode: input.permissionMode,
+          ui: input.transport === 'chat' ? 'chat' : 'terminal',
+        },
+        { taskId, conversationId: runtimeConversationId, role: 'coordination' }
+      );
+      const file = await this.getWorkspaceAgentFileUnlocked(record);
+      const now = Date.now();
+      const run: AgentRun = {
+        id: runId,
+        requestId: input.requestId,
+        requestFingerprint,
+        owner: { kind: 'conversation', conversationId: conversation.id },
+        projectId: record.projectId,
+        taskId,
+        conversationId: runtimeConversationId,
+        state: 'starting',
+        snapshot: {
+          version: '1',
+          agent,
+          ...(resolved.values.connection && { connection: resolved.values.connection }),
+          ...(resolved.values.supplierId && { supplierId: resolved.values.supplierId }),
+          ...(resolved.values.model && { model: resolved.values.model }),
+          ...(resolved.values.effort !== undefined && { effort: resolved.values.effort }),
+          permissionMode: input.permissionMode,
+          transport: input.transport,
+          fileRevision: file.metadata.fileRevision,
+          contentDigest: file.metadata.contentDigest,
+          frozenAt: now,
+        },
+        launchParams: params,
+        startedAt: now,
+        updatedAt: now,
+      };
+      record.agentRuns[run.id] = run;
+      conversation.runIds.push(run.id);
+      conversation.projectId = record.projectId;
+      conversation.taskId = taskId;
+      conversation.conversationId = runtimeConversationId;
+      conversation.draft = input.prompt;
+      conversation.updatedAt = now;
+      await this.save(record);
+      try {
+        const state = await runtime.findTask(taskId, record.projectId);
+        if (state === 'deleted') throw new Error('运行任务已被删除。');
+        if (state === 'missing') await runtime.create(params);
+        await runtime.activate(taskId, record.projectId);
+        await runtime.start(params);
+        run.state = 'running';
+        run.updatedAt = Date.now();
+        conversation.state = 'active';
+        conversation.draft = undefined;
+        conversation.error = undefined;
+        conversation.updatedAt = run.updatedAt;
+        await this.save(record);
+        return run;
+      } catch (error) {
+        run.state = 'failed';
+        run.error = error instanceof Error ? error.message : String(error);
+        run.updatedAt = Date.now();
+        conversation.state = 'failed';
+        conversation.error = run.error;
+        conversation.updatedAt = run.updatedAt;
+        await this.save(record);
+        throw error;
+      }
+    });
+  }
+
+  async listAgentRuns(id: string): Promise<AgentRun[]> {
+    return Object.values((await this.get(id)).agentRuns).sort(
+      (left, right) => right.startedAt - left.startedAt
+    );
+  }
+
+  async stopAgentRun(id: string, runId: string): Promise<AgentRun> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      const run = record.agentRuns[runId];
+      if (!run) throw new Error('Agent 运行不存在。');
+      if (run.state === 'stopped') return run;
+      if (!this.deps.taskControl) throw new Error('当前环境不支持停止 Agent 运行。');
+      run.state = 'stopping';
+      run.updatedAt = Date.now();
+      await this.save(record);
+      try {
+        await this.deps.taskControl.stop(run.taskId, run.projectId);
+        run.state = 'stopped';
+        run.stoppedAt = Date.now();
+        run.updatedAt = run.stoppedAt;
+        const owner =
+          run.owner.kind === 'conversation'
+            ? record.conversations[run.owner.conversationId]
+            : undefined;
+        if (owner) {
+          owner.state = 'stopped';
+          owner.updatedAt = run.updatedAt;
+        }
+        await this.save(record);
+        return run;
+      } catch (error) {
+        run.state = 'failed';
+        run.error = error instanceof Error ? error.message : String(error);
+        run.updatedAt = Date.now();
+        await this.save(record);
+        throw error;
+      }
+    });
+  }
+
+  async restartAgentRun(id: string, runId: string, requestId: string): Promise<AgentRun> {
+    const requestFingerprint = createHash('sha256')
+      .update(JSON.stringify(['restart', runId]))
+      .digest('hex');
+    const beforeStop = await this.get(id);
+    const priorRequest = Object.values(beforeStop.agentRuns).find(
+      (run) => run.requestId === requestId
+    );
+    if (priorRequest) {
+      if (priorRequest.requestFingerprint !== requestFingerprint)
+        throw new Error('该 request_id 已用于重启另一个 Agent Run。');
+      return priorRequest;
+    }
+    const prior = await this.stopAgentRun(id, runId);
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      const existing = Object.values(record.agentRuns).find((run) => run.requestId === requestId);
+      if (existing) {
+        if (existing.requestFingerprint !== requestFingerprint)
+          throw new Error('该 request_id 已用于重启另一个 Agent Run。');
+        return existing;
+      }
+      const launchParams = prior.launchParams;
+      if (!launchParams) throw new Error('该历史运行没有可重启的启动凭据。');
+      const now = Date.now();
+      const run: AgentRun = {
+        ...prior,
+        id: randomUUID(),
+        requestId,
+        requestFingerprint,
+        state: 'starting',
+        snapshot: { ...prior.snapshot, frozenAt: now },
+        startedAt: now,
+        updatedAt: now,
+        stoppedAt: undefined,
+        error: undefined,
+      };
+      record.agentRuns[run.id] = run;
+      if (run.owner.kind === 'conversation')
+        record.conversations[run.owner.conversationId]?.runIds.push(run.id);
+      await this.save(record);
+      try {
+        const runtime = this.deps.resources();
+        await runtime.activate(run.taskId, run.projectId);
+        await runtime.start(launchParams);
+        run.state = 'running';
+        run.updatedAt = Date.now();
+        if (run.owner.kind === 'conversation') {
+          const owner = record.conversations[run.owner.conversationId];
+          if (owner) {
+            owner.state = 'active';
+            owner.updatedAt = run.updatedAt;
+          }
+        }
+        await this.save(record);
+        return run;
+      } catch (error) {
+        run.state = 'failed';
+        run.error = error instanceof Error ? error.message : String(error);
+        run.updatedAt = Date.now();
+        await this.save(record);
+        throw error;
+      }
+    });
+  }
   async createCrossProject(input: {
     id: string;
     name: string;
@@ -202,16 +527,16 @@ export class CoordinatorService {
     const projectId = input.projectId ?? (await this.deps.ensureMainAgentHostProject?.());
     if (!projectId) throw new Error('The main task workspace repository is unavailable.');
     const projectIds = [...new Set(input.projectIds)].sort();
-    const primary = agentSelectionSchema.parse(input.primary ?? {});
-    const delegationDefaults = agentSelectionSchema.parse(input.delegationDefaults ?? {});
+    // Runtime selections are deprecated creation inputs. They are intentionally ignored here:
+    // workspace metadata must remain creatable even when every provider or model is unavailable.
+    agentSelectionSchema.parse(input.primary ?? {});
+    agentSelectionSchema.parse(input.delegationDefaults ?? {});
     const fingerprint = createHash('sha256')
       .update(
         JSON.stringify({
           name,
           projectId,
           projectIds,
-          primary,
-          delegationDefaults,
           purpose: input.purpose?.trim() ?? '',
           lifecycle: input.lifecycle ?? { kind: 'finite', state: 'active' },
         })
@@ -227,21 +552,21 @@ export class CoordinatorService {
       }
       await this.deps.assertProjectAvailable(projectId);
       for (const projectId of projectIds) await this.deps.assertProjectAvailable(projectId);
-      for (const selection of [primary, delegationDefaults]) {
-        const resolved = await this.deps.resolveSelection(selection);
-        if (resolved.errors.length) throw new Error(resolved.errors.join(' '));
-      }
+      const inboxConversationId = randomUUID();
       const record: Coordinator = {
-        version: '13',
+        version: '15',
         id,
         name,
         kind: 'cross-project',
         projectId,
         projectIds,
-        taskId: randomUUID(),
-        conversationId: randomUUID(),
-        primary: { agent: await this.deps.defaultAgent(), ...primary },
-        delegationDefaults,
+        taskId: `workspace:${id}`,
+        conversationId: inboxConversationId,
+        primary: {},
+        delegationDefaults: {},
+        conversations: {},
+        agentRuns: {},
+        inboxConversationId,
         autoResumeResults: false,
         resultRoutingPolicy: 'origin-auto',
         tasks: {},
@@ -276,15 +601,21 @@ export class CoordinatorService {
         return parsed;
       }
       const now = Date.now();
+      const inboxConversationId = randomUUID();
       const destination: Coordinator = {
         ...source,
         id: destinationId,
         kind: 'cross-project',
         projectId: hostProjectId,
         projectIds: [...new Set([...source.projectIds, source.projectId])],
-        taskId: randomUUID(),
-        conversationId: randomUUID(),
-        params: undefined,
+        taskId: `workspace:${destinationId}`,
+        conversationId: inboxConversationId,
+        primary: {},
+        delegationDefaults: {},
+        legacyRuntime: undefined,
+        conversations: {},
+        agentRuns: {},
+        inboxConversationId,
         tasks: {},
         events: [],
         creationFingerprint: createHash('sha256')
@@ -294,6 +625,7 @@ export class CoordinatorService {
         supersededById: undefined,
         documentStorage: undefined,
         documentMigration: undefined,
+        workspaceAgentFile: undefined,
         documentStorageHistory: source.documentStorage
           ? [...(source.documentStorageHistory ?? []), source.documentStorage]
           : source.documentStorageHistory,
@@ -311,20 +643,7 @@ export class CoordinatorService {
       }
       source.supersededById = destination.id;
       source.updatedAt = now;
-      await this.deps.store.setManyOrThrow([
-        { key: source.id, value: coordinatorRecord.schema.parse(source) },
-        { key: destination.id, value: coordinatorRecord.schema.parse(destination) },
-      ]);
-      this.deps.emit({
-        coordinatorId: source.id,
-        projectId: source.projectId,
-        taskId: source.taskId,
-      });
-      this.deps.emit({
-        coordinatorId: destination.id,
-        projectId: destination.projectId,
-        taskId: destination.taskId,
-      });
+      await this.saveMany([source, destination]);
       return destination;
     });
   }
@@ -351,20 +670,7 @@ export class CoordinatorService {
       latest.lifecycle.state = 'archived';
       source.updatedAt = now;
       latest.updatedAt = now;
-      await this.deps.store.setManyOrThrow([
-        { key: source.id, value: coordinatorRecord.schema.parse(source) },
-        { key: latest.id, value: coordinatorRecord.schema.parse(latest) },
-      ]);
-      this.deps.emit({
-        coordinatorId: source.id,
-        projectId: source.projectId,
-        taskId: source.taskId,
-      });
-      this.deps.emit({
-        coordinatorId: latest.id,
-        projectId: latest.projectId,
-        taskId: latest.taskId,
-      });
+      await this.saveMany([source, latest]);
       return source;
     });
   }
@@ -423,7 +729,15 @@ export class CoordinatorService {
     });
   }
   async getByTask(taskId: string): Promise<Coordinator | null> {
-    return (await this.list()).find((record) => record.taskId === taskId) ?? null;
+    return (
+      (await this.list()).find(
+        (record) =>
+          record.legacyRuntime?.taskId === taskId ||
+          `workspace:${record.id}` === taskId ||
+          Object.values(record.agentRuns).some((run) => run.taskId === taskId) ||
+          Boolean(record.tasks[taskId])
+      ) ?? null
+    );
   }
   async notifyTaskChanged(taskId: string): Promise<void> {
     const owner = (await this.list()).find((record) => record.tasks[taskId]);
@@ -467,17 +781,29 @@ export class CoordinatorService {
     if (!assignment) throw new Error('This main task workspace does not own the task.');
     if (assignment.state === 'cancelled') throw new Error('The task was cancelled.');
     if (!this.deps.delegations) throw new Error('Task delegation is unavailable.');
-    const conversation = await this.deps.getConversation(record.conversationId);
+    const responsibleRun = Object.values(record.agentRuns)
+      .filter((run) => run.owner.kind === 'conversation')
+      .sort((left, right) => right.startedAt - left.startedAt)[0];
+    const responsibleTaskId =
+      responsibleRun?.taskId ?? record.legacyRuntime?.taskId ?? record.taskId;
+    const responsibleConversationId =
+      responsibleRun?.conversationId ??
+      record.notificationConversationId ??
+      record.legacyRuntime?.conversationId ??
+      record.conversationId;
+    if (!responsibleTaskId || !responsibleConversationId)
+      throw new Error('请先从工作区对话启动一个 Agent Run，再重试该任务。');
+    const conversation = await this.deps.getConversation(responsibleConversationId);
     if (
-      conversation?.taskId !== record.taskId ||
+      conversation?.taskId !== responsibleTaskId ||
       conversation.projectId !== record.projectId ||
       !conversation.selection.agent
     )
       throw new Error('The responsible main conversation is unavailable.');
     await this.deps.delegations.retry(
       {
-        taskId: record.taskId,
-        conversationId: record.conversationId,
+        taskId: responsibleTaskId,
+        conversationId: responsibleConversationId,
         projectId: record.projectId,
         providerId: conversation.selection.agent,
         title: record.name,
@@ -488,26 +814,79 @@ export class CoordinatorService {
   }
   async instructionsForTask(taskId: string): Promise<string | undefined> {
     const records = await this.list();
-    const main = records.find((record) => record.taskId === taskId);
-    if (main)
-      return `${instruction}
+    const main = records.find(
+      (record) =>
+        record.legacyRuntime?.taskId === taskId ||
+        `workspace:${record.id}` === taskId ||
+        Object.values(record.agentRuns).some((run) => run.taskId === taskId)
+    );
+    if (main) {
+      const workspaceContext = await this.workspaceAgentFileContext(main);
+      return `${workspaceContext}${instruction}
 Workspace document push target: ${JSON.stringify(main.documentPushTarget ?? null)}.
 Workspace document storage: ${JSON.stringify(main.documentStorage ? { projectId: main.documentStorage.projectId, taskId: main.documentStorage.taskId, state: main.documentStorage.state } : null)}. Use read_management_document and write_management_document to access the configured storage; it may be outside your conversation's working directory. Updating a file requires the returned disk version as expected_revision. Creating or editing a document does not commit or push it.
 Keep workspace documents local until a personal fork is explicitly configured. A saved target does not trigger a push. When a push is requested, check get_task_status for this main task to obtain its current documentPushTarget; never substitute a default code remote or push code baseline refs.`;
-    const assignment = records.find((record) => record.tasks[taskId])?.tasks[taskId];
-    if (assignment)
-      return `You are executing delegated Emdash task ${taskId}.
+    }
+    const owner = records.find((record) => record.tasks[taskId]);
+    const assignment = owner?.tasks[taskId];
+    if (owner && assignment) {
+      const workspaceFile = this.deps.agentFiles
+        ? await this.getWorkspaceAgentFile(owner.id)
+        : undefined;
+      if (
+        workspaceFile &&
+        (assignment.workspaceContext?.fileRevision !== workspaceFile.metadata.fileRevision ||
+          assignment.workspaceContext?.contentDigest !== workspaceFile.metadata.contentDigest)
+      ) {
+        await this.locks.runExclusive(owner.id, async () => {
+          const latest = await this.get(owner.id);
+          const latestAssignment = latest.tasks[taskId];
+          if (!latestAssignment) return;
+          latestAssignment.workspaceContext = {
+            fileRevision: workspaceFile.metadata.fileRevision,
+            contentDigest: workspaceFile.metadata.contentDigest,
+          };
+          await this.save(latest);
+        });
+      }
+      const workspaceContext = workspaceFile
+        ? this.formatWorkspaceAgentFileContext(workspaceFile)
+        : '';
+      return `${workspaceContext}You are executing delegated Emdash task ${taskId}.
 Keep code on this task's branch. Before finishing, call submit_task_result with this task ID,
 a stable request_id, a summary, commit references, checks actually run and unresolved issues.
 Do not mark the task complete yourself. A member of the responsible main task workspace reviews your result.
 Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ?? [])}. These references do not install changes into this repository; consume the specified commits or versions explicitly.
 Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use these saved versions as task context. They grant access only to these snapshots, not to the rest of the source workspace document storage. Read a snapshot through read_management_document with its coordinatorId, path and revision.`;
+    }
     return undefined;
   }
   private parseRecord(value: unknown): Coordinator {
     const parsed = coordinatorRecord.safeParse(value);
     if (parsed.status !== 'ok') throw new Error(`Cannot read coordinator record: ${parsed.status}`);
-    const record = coordinatorRecord.schema.parse(parsed.data);
+    const stored = coordinatorRecord.schema.parse(parsed.data);
+    const latestRun = Object.values(stored.agentRuns)
+      .filter((run) => run.owner.kind === 'conversation')
+      .sort((left, right) => right.startedAt - left.startedAt)[0];
+    const record = Object.assign(stored, {
+      taskId: latestRun?.taskId ?? stored.legacyRuntime?.taskId ?? `workspace:${stored.id}`,
+      conversationId:
+        latestRun?.conversationId ??
+        stored.legacyRuntime?.conversationId ??
+        stored.inboxConversationId ??
+        `workspace-inbox:${stored.id}`,
+      primary: latestRun
+        ? {
+            agent: latestRun.snapshot.agent,
+            connection: latestRun.snapshot.connection,
+            supplierId: latestRun.snapshot.supplierId,
+            model: latestRun.snapshot.model,
+            effort: latestRun.snapshot.effort,
+          }
+        : (stored.legacyRuntime?.primary ?? {}),
+      delegationDefaults: stored.legacyRuntime?.delegationDefaults ?? {},
+      params: stored.legacyRuntime?.params,
+    }) as Coordinator;
     if (
       record.name === 'Main agent' ||
       record.name === 'Main Agent' ||
@@ -523,12 +902,185 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     return this.parseRecord(record);
   }
   private async save(record: Coordinator): Promise<void> {
+    record.version = '15';
     record.updatedAt = Date.now();
-    await this.deps.store.setOrThrow(record.id, coordinatorRecord.schema.parse(record));
+    const prepared = await this.deps.agentFiles?.prepare(record);
+    if (prepared) record.workspaceAgentFile = prepared.metadata;
+    try {
+      await this.deps.store.setOrThrow(
+        record.id,
+        coordinatorRecord.schema.parse(record) as Coordinator
+      );
+    } catch (error) {
+      await prepared
+        ?.rollback()
+        .catch((rollbackError) => this.deps.reportError?.(rollbackError, record.id));
+      throw error;
+    }
     this.deps.emit({
       coordinatorId: record.id,
       projectId: record.projectId,
-      taskId: record.taskId,
+      taskId: this.runtimeTaskId(record),
+    });
+  }
+
+  private async saveMany(records: Coordinator[]): Promise<void> {
+    const prepared = [] as Awaited<ReturnType<WorkspaceAgentFiles['prepare']>>[];
+    try {
+      for (const record of records) {
+        record.version = '15';
+        record.updatedAt = Date.now();
+        const next = await this.deps.agentFiles?.prepare(record);
+        if (next) {
+          prepared.push(next);
+          record.workspaceAgentFile = next.metadata;
+        }
+      }
+      await this.deps.store.setManyOrThrow(
+        records.map((record) => ({
+          key: record.id,
+          value: coordinatorRecord.schema.parse(record) as Coordinator,
+        }))
+      );
+    } catch (error) {
+      await Promise.all(
+        prepared.map((entry) =>
+          entry
+            .rollback()
+            .catch((rollbackError) =>
+              this.deps.reportError?.(rollbackError, 'workspace-agent-file')
+            )
+        )
+      );
+      throw error;
+    }
+    for (const record of records)
+      this.deps.emit({
+        coordinatorId: record.id,
+        projectId: record.projectId,
+        taskId: this.runtimeTaskId(record),
+      });
+  }
+
+  private runtimeTaskId(record: Coordinator): string | undefined {
+    return (
+      Object.values(record.agentRuns).find((run) =>
+        ['starting', 'running', 'idle', 'stopping'].includes(run.state)
+      )?.taskId ?? record.legacyRuntime?.taskId
+    );
+  }
+
+  private workspaceTaskIds(record: Coordinator): Set<string> {
+    return new Set([
+      `workspace:${record.id}`,
+      ...(record.legacyRuntime ? [record.legacyRuntime.taskId] : []),
+      ...Object.values(record.agentRuns).map((run) => run.taskId),
+    ]);
+  }
+
+  private isWorkspaceCaller(record: Coordinator, caller: AgentCaller): boolean {
+    return (
+      caller.projectId === record.projectId && this.workspaceTaskIds(record).has(caller.taskId)
+    );
+  }
+
+  private async workspaceAgentFileContext(record: Coordinator): Promise<string> {
+    // Browser-independent service tests may omit the filesystem adapter. Production always wires
+    // it, and the explicit file API still fails closed when it is unavailable.
+    if (!this.deps.agentFiles) return '';
+    const file = await this.getWorkspaceAgentFile(record.id);
+    return this.formatWorkspaceAgentFileContext(file);
+  }
+
+  private async getWorkspaceAgentFileUnlocked(
+    record: Coordinator
+  ): Promise<WorkspaceAgentFileContent> {
+    if (!this.deps.agentFiles)
+      throw new Error('workspace-context-unavailable: the protected AGENTS.md service is missing.');
+    const prepared = await this.deps.agentFiles.prepare(record);
+    record.workspaceAgentFile = prepared.metadata;
+    return {
+      metadata: prepared.metadata,
+      content: prepared.content,
+      absolutePath: prepared.absolutePath,
+    };
+  }
+
+  private formatWorkspaceAgentFileContext(file: WorkspaceAgentFileContent): string {
+    return `<emdash-workspace-agents file_revision="${file.metadata.fileRevision}" content_digest="${file.metadata.contentDigest}">\n${file.content}\n</emdash-workspace-agents>\n`;
+  }
+
+  async getWorkspaceAgentFile(id: string): Promise<WorkspaceAgentFileContent> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      if (!this.deps.agentFiles)
+        throw new Error(
+          'workspace-context-unavailable: the protected AGENTS.md service is missing.'
+        );
+      const prepared = await this.deps.agentFiles.prepare(record);
+      record.workspaceAgentFile = prepared.metadata;
+      try {
+        await this.deps.store.setOrThrow(
+          record.id,
+          coordinatorRecord.schema.parse(record) as Coordinator
+        );
+      } catch (error) {
+        await prepared
+          .rollback()
+          .catch((rollbackError) => this.deps.reportError?.(rollbackError, record.id));
+        throw error;
+      }
+      return {
+        metadata: prepared.metadata,
+        content: prepared.content,
+        absolutePath: prepared.absolutePath,
+      };
+    });
+  }
+
+  async regenerateWorkspaceAgentFile(id: string): Promise<WorkspaceAgentFileContent> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      if (!this.deps.agentFiles)
+        throw new Error(
+          'workspace-context-unavailable: the protected AGENTS.md service is missing.'
+        );
+      const prepared = await this.deps.agentFiles.prepare(record, { force: true });
+      record.workspaceAgentFile = prepared.metadata;
+      try {
+        await this.deps.store.setOrThrow(
+          record.id,
+          coordinatorRecord.schema.parse(record) as Coordinator
+        );
+      } catch (error) {
+        await prepared
+          .rollback()
+          .catch((rollbackError) => this.deps.reportError?.(rollbackError, record.id));
+        throw error;
+      }
+      this.deps.emit({
+        coordinatorId: record.id,
+        projectId: record.projectId,
+        taskId: this.runtimeTaskId(record),
+      });
+      return {
+        metadata: prepared.metadata,
+        content: prepared.content,
+        absolutePath: prepared.absolutePath,
+      };
+    });
+  }
+
+  async repairWorkspaceAgentFile(relativePath: string): Promise<void> {
+    const record = (await this.list({ includeDeleted: true })).find(
+      (entry) => entry.workspaceAgentFile?.relativePath === relativePath
+    );
+    if (!record) return;
+    await this.getWorkspaceAgentFile(record.id);
+    this.deps.emit({
+      coordinatorId: record.id,
+      projectId: record.projectId,
+      taskId: this.runtimeTaskId(record),
     });
   }
   async openProject(projectId: string): Promise<Coordinator> {
@@ -537,57 +1089,9 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     return this.open(record.id);
   }
   async open(id: string): Promise<Coordinator> {
-    return this.locks.runExclusive(id, async () => {
-      let record = await this.get(id);
-      if (record.deletedAt) throw new Error('Restore this workspace from Trash before opening it.');
-      await this.deps.assertProjectAvailable(record.projectId);
-      const runtime = this.deps.resources();
-      const state = await runtime.findTask(record.taskId, record.projectId);
-      if (state === 'deleted')
-        throw new Error(
-          'The main task workspace runtime was removed. Restore its project before opening it.'
-        );
-      if (!record.params) {
-        const params = await runtime.prepare(
-          {
-            conversationId: record.conversationId,
-            taskId: record.taskId,
-            projectId: record.projectId,
-            providerId: record.primary.agent ?? (await this.deps.defaultAgent()),
-            title: record.name,
-            cwd: null,
-          },
-          {
-            kind: 'create_task',
-            projectId: record.projectId,
-            name: record.name,
-          },
-          { taskId: record.taskId, conversationId: record.conversationId, role: 'coordination' }
-        );
-        params.taskConfig.role = 'coordination';
-        if (params.workspaceConfig.git.kind === 'none') {
-          if (params.workspaceConfig.workspace.kind !== 'repository-instance')
-            throw new Error('A directory-backed main task workspace needs its project workspace.');
-        } else {
-          if (params.workspaceConfig.workspace.kind !== 'new-worktree')
-            throw new Error(
-              'A Git-backed main task workspace needs an isolated workspace document checkout.'
-            );
-          params.workspaceConfig.git = {
-            kind: 'management',
-            branchName: `emdash/manage/${record.taskId}`,
-          };
-        }
-        // A workspace exists independently from conversations. The first conversation is created
-        // only when the user explicitly starts one from the workspace UI.
-        params.taskConfig.initialConversation = undefined;
-        record = { ...record, params };
-        await this.save(record);
-      }
-      if (state === 'missing') await runtime.create(record.params!);
-      await runtime.activate(record.taskId, record.projectId);
-      return record;
-    });
+    const record = await this.get(id);
+    if (record.deletedAt) throw new Error('该工作区位于 Trash（废纸篓），请先恢复。');
+    return record;
   }
   private documentService() {
     if (!this.deps.documents) throw new Error('Workspace documents are unavailable.');
@@ -596,7 +1100,9 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
   private async documentRecord(id: string) {
     const saved = await this.get(id);
     await this.assertDocumentAvailable(saved);
-    return saved.params ? saved : this.open(id);
+    if (!saved.documentStorage && !saved.legacyRuntime?.params)
+      throw new Error('请先明确启用工作区文档存储；浏览工作区不会自动创建管理 worktree。');
+    return saved;
   }
   private async assertDocumentAvailable(saved: Coordinator) {
     await this.deps.assertProjectAvailable(saved.projectId);
@@ -614,7 +1120,6 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     }
   }
   async createDocumentStorage(id: string, projectId: string): Promise<Coordinator> {
-    if (!(await this.get(id)).params) await this.open(id);
     return this.locks.runExclusive(id, async () => {
       const record = await this.get(id);
       await this.deps.assertProjectAvailable(record.projectId);
@@ -631,7 +1136,10 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       if (storage && storage.projectId !== projectId)
         throw new Error('Use document migration to change the saved storage project.');
       if (!storage) {
-        if (record.params?.workspaceConfig.git.kind !== 'none')
+        if (
+          record.legacyRuntime?.params &&
+          record.legacyRuntime.params.workspaceConfig.git.kind !== 'none'
+        )
           throw new Error('Use document migration to preserve the documents in this workspace.');
         storage = await this.prepareDocumentTarget(record, projectId);
         record.documentStorage = storage;
@@ -676,10 +1184,14 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     const taskId = randomUUID();
     const params = await this.deps.resources().prepare(
       {
-        taskId: record.taskId,
-        conversationId: record.conversationId,
+        taskId: this.runtimeTaskId(record) ?? `workspace:${record.id}`,
+        conversationId:
+          record.notificationConversationId ??
+          record.legacyRuntime?.conversationId ??
+          record.inboxConversationId ??
+          `workspace-inbox:${record.id}`,
         projectId: record.projectId,
-        providerId: record.primary.agent ?? (await this.deps.defaultAgent()),
+        providerId: 'emdash-workspace',
         title: record.name,
         cwd: null,
       },
@@ -697,7 +1209,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
   }
   async prepareDocumentMigration(id: string, input: DocumentMigrationInput): Promise<Coordinator> {
     const selected = documentMigrationInputSchema.parse(input);
-    if (!(await this.get(id)).params) await this.open(id);
+    for (const path of selected.paths) this.assertMutableWorkspaceDocumentPath(path, 'move');
     return this.locks.runExclusive(id, async () => {
       const record = await this.get(id);
       await this.deps.assertProjectAvailable(record.projectId);
@@ -716,13 +1228,18 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         !['complete', 'cancelled'].includes(record.documentMigration.phase)
       )
         throw new Error('Finish or cancel the pending document migration first.');
-      if (!record.params) throw new Error('The main task workspace is unavailable.');
-      const source = record.documentStorage ?? {
-        projectId: record.projectId,
-        taskId: record.taskId,
-        params: record.params,
-        state: 'ready' as const,
-      };
+      const source =
+        record.documentStorage ??
+        (record.legacyRuntime?.params
+          ? {
+              projectId: record.projectId,
+              taskId: record.legacyRuntime.taskId,
+              params: record.legacyRuntime.params,
+              state: 'ready' as const,
+            }
+          : undefined);
+      if (!source)
+        throw new Error('Set up document storage before preparing a document migration.');
       if (source.state !== 'ready')
         throw new Error('Finish the saved document storage setup first.');
       const documents = this.documentService();
@@ -858,13 +1375,15 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     return this.documentService().describe(await this.documentRecord(id));
   }
   async createDocument(id: string, path: string) {
+    this.assertMutableWorkspaceDocumentPath(path, 'create');
     return this.documentService().create(await this.documentRecord(id), path);
   }
   async writeDocument(id: string, input: DocumentWrite, caller?: AgentCaller) {
+    this.assertMutableWorkspaceDocumentPath(input.path, 'edit');
     return this.locks.runExclusive(id, async () => {
       const record = await this.get(id);
       await this.assertDocumentAvailable(record);
-      if (caller && caller.taskId !== record.taskId)
+      if (caller && !this.isWorkspaceCaller(record, caller))
         throw new Error(
           'Only a conversation in this main task workspace can write workspace documents.'
         );
@@ -874,7 +1393,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       this.deps.emit({
         coordinatorId: record.id,
         projectId: record.projectId,
-        taskId: record.taskId,
+        taskId: this.runtimeTaskId(record),
       });
       return result;
     });
@@ -920,13 +1439,14 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     });
   }
   async commitDocuments(id: string, input: DocumentCommit) {
+    for (const path of input.paths) this.assertMutableWorkspaceDocumentPath(path, 'commit');
     return this.locks.runExclusive(id, async () => {
       const documents = this.documentService();
       if (!documents.commit) throw new Error('Workspace document commits are unavailable.');
       const record = await this.get(id);
       await this.assertDocumentAvailable(record);
-      if (!record.params)
-        throw new Error('Open the main task document workspace before committing.');
+      if (!record.documentStorage && !record.legacyRuntime?.params)
+        throw new Error('Set up the workspace document storage before committing.');
       return documents.commit(record, input);
     });
   }
@@ -952,7 +1472,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       caller &&
       !(await this.mayAccessTask(
         caller,
-        { id: record.taskId, projectId: record.projectId },
+        { id: this.runtimeTaskId(record) ?? `workspace:${record.id}`, projectId: record.projectId },
         'read'
       ))
     )
@@ -961,10 +1481,18 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     // Reading cannot allocate or start a main task workspace on behalf of a worker.
     return documents.read(record, path, revision);
   }
+
+  private assertMutableWorkspaceDocumentPath(path: string, action: string): void {
+    if (path.toLocaleLowerCase() !== 'agents.md') return;
+    throw new Error(
+      `protected-workspace-system-file: cannot ${action} AGENTS.md. Change the workspace settings or use the protected context viewer instead.`
+    );
+  }
   async update(
     id: string,
     patch: {
       name?: string;
+      purpose?: string;
       primary?: AgentSelection;
       delegationDefaults?: AgentSelection;
       projectAccess?: ProjectAccess;
@@ -975,6 +1503,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       const record = await this.get(id);
       if (record.deletedAt) throw new Error('Restore this workspace from Trash before editing it.');
       const name = patch.name?.trim();
+      const purpose = patch.purpose?.trim() ?? (patch.purpose === '' ? '' : undefined);
       if (patch.name !== undefined && !name) throw new Error('Name the main task workspace.');
       if (patch.projectAccess?.mode === 'selected')
         for (const projectId of patch.projectAccess.projectIds)
@@ -988,7 +1517,12 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         const resolved = await this.deps.resolveSelection(selection);
         if (resolved.errors.length) throw new Error(resolved.errors.join(' '));
       }
-      const next = { ...record, ...patch, ...(name && { name }) };
+      const next = {
+        ...record,
+        ...patch,
+        ...(name && { name }),
+        ...(purpose !== undefined && { purpose }),
+      };
       await this.save(next);
       if (patch.projectAccess) this.deps.onSchedulingChange?.();
       return next;
@@ -1375,9 +1909,20 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     const childTasks = resolvedChildren.filter(
       (entry): entry is typeof entry & { task: NonNullable<typeof entry.task> } => !!entry.task
     );
-    const mainTask = await this.deps.getTask(record.taskId);
+    const runtimeTaskIds = [
+      ...(record.legacyRuntime ? [record.legacyRuntime.taskId] : []),
+      ...Object.values(record.agentRuns).map((run) => run.taskId),
+      ...(record.documentStorage ? [record.documentStorage.taskId] : []),
+    ].filter((taskId, index, all) => all.indexOf(taskId) === index);
+    const runtimeTasks = (
+      await Promise.all(runtimeTaskIds.map((taskId) => this.deps.getTask(taskId)))
+    ).filter((task): task is NonNullable<typeof task> => !!task);
+    const mainTask = record.legacyRuntime
+      ? (runtimeTasks.find((task) => task.id === record.legacyRuntime?.taskId) ?? null)
+      : null;
+    const auxiliaryTasks = runtimeTasks.filter((task) => task.id !== mainTask?.id);
     const liveTaskIds = [
-      ...(mainTask ? [record.taskId] : []),
+      ...runtimeTasks.map((task) => task.id),
       ...childTasks.map(({ task }) => task.id),
     ];
     const preflight = liveTaskIds.length
@@ -1397,13 +1942,14 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
             facts.get(mainTask.id)
           )
         : null,
-      childTasks: childTasks.map(({ task }) =>
+      childTasks: [...auxiliaryTasks, ...childTasks.map(({ task }) => task)].map((task) =>
         this.deleteTaskPreview(
           { taskId: task.id, projectId: task.projectId, name: task.name },
           facts.get(task.id)
         )
       ),
-      staleTaskCount: resolvedChildren.length - childTasks.length,
+      staleTaskCount:
+        resolvedChildren.length - childTasks.length + runtimeTaskIds.length - runtimeTasks.length,
     };
   }
   async permanentlyDelete(id: string, options: CoordinatorPermanentDeleteOptions): Promise<void> {
@@ -1422,18 +1968,35 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
           });
         }
       }
-      const mainTask = await this.deps.getTask(record.taskId);
-      if (mainTask)
-        await this.deps.taskDeletion.deleteCoordinationTask(mainTask.projectId, mainTask.id, {
+      const runtimeTaskIds = [
+        ...(record.legacyRuntime ? [record.legacyRuntime.taskId] : []),
+        ...Object.values(record.agentRuns).map((run) => run.taskId),
+        ...(record.documentStorage ? [record.documentStorage.taskId] : []),
+      ].filter((taskId, index, all) => all.indexOf(taskId) === index);
+      for (const taskId of runtimeTaskIds) {
+        const task = await this.deps.getTask(taskId);
+        if (!task) continue;
+        await this.deps.taskDeletion.deleteCoordinationTask(task.projectId, task.id, {
           deleteWorktree: true,
           deleteBranch: true,
           deleteConversations: true,
         });
-      await this.deps.store.delOrThrow(record.id);
+      }
+      await this.deps.agentFiles?.remove(record);
+      try {
+        await this.deps.store.delOrThrow(record.id);
+      } catch (error) {
+        // The metadata still exists, so restoring the protected context keeps the delete atomic
+        // from the user's perspective.
+        await this.deps.agentFiles
+          ?.prepare(record)
+          .catch((restoreError) => this.deps.reportError?.(restoreError, record.id));
+        throw error;
+      }
       this.deps.emit({
         coordinatorId: record.id,
         projectId: record.projectId,
-        taskId: record.taskId,
+        taskId: this.runtimeTaskId(record),
       });
     });
   }
@@ -1515,17 +2078,18 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         if (!conversationId)
           throw new Error('Choose a conversation before enabling automatic continuation.');
         const conversation = await this.deps.getConversation(conversationId);
+        const workspaceTaskIds = this.workspaceTaskIds(latest);
         if (
           !conversation ||
-          conversation.taskId !== latest.taskId ||
+          !workspaceTaskIds.has(conversation.taskId) ||
           conversation.projectId !== latest.projectId
         )
           throw new Error(
             'Choose an available conversation belonging to this main task workspace.'
           );
-        if (latest.conversationId === conversationId && latest.autoResumeResults) return latest;
-        latest.conversationId = conversationId;
-        latest.primary = conversation.selection;
+        if (latest.notificationConversationId === conversationId && latest.autoResumeResults)
+          return latest;
+        latest.notificationConversationId = conversationId;
         latest.autoResumeResults = true;
         for (const event of latest.events)
           if (event.state !== 'acknowledged') {
@@ -1550,28 +2114,36 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
   }
   async defaultsForCaller(caller: AgentCaller): Promise<AgentSelection> {
     const record = (await this.list()).find(
-      (entry) => entry.taskId === caller.taskId || entry.tasks[caller.taskId]
+      (entry) => this.isWorkspaceCaller(entry, caller) || entry.tasks[caller.taskId]
     );
     if (!record) return {};
+    const defaults = record.legacyRuntime?.delegationDefaults ?? {};
     return {
-      ...record.delegationDefaults,
-      agent: record.delegationDefaults.agent ?? (await this.deps.defaultAgent()),
+      ...defaults,
+      agent: defaults.agent ?? (await this.deps.defaultAgent()),
     };
   }
 
   async getTaskCoordination(taskId: string) {
     const record = (await this.list()).find(
-      (entry) => entry.taskId === taskId || entry.tasks[taskId]
+      (entry) => this.workspaceTaskIds(entry).has(taskId) || entry.tasks[taskId]
     );
     if (!record) return null;
+    const mainTaskId = this.runtimeTaskId(record) ?? `workspace:${record.id}`;
+    const mainConversationId =
+      record.notificationConversationId ??
+      record.legacyRuntime?.conversationId ??
+      record.inboxConversationId ??
+      `workspace-inbox:${record.id}`;
+    const isWorkspaceTask = this.workspaceTaskIds(record).has(taskId);
     return {
       coordinatorId: record.id,
-      mainTaskId: record.taskId,
-      mainConversationId: record.conversationId,
+      mainTaskId,
+      mainConversationId,
       assignment: record.tasks[taskId] ?? null,
-      ...(record.taskId === taskId &&
+      ...(isWorkspaceTask &&
         record.documentPushTarget && { documentPushTarget: record.documentPushTarget }),
-      ...(record.taskId === taskId &&
+      ...(isWorkspaceTask &&
         record.documentStorage && {
           documentStorage: {
             projectId: record.documentStorage.projectId,
@@ -1590,8 +2162,12 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       } catch (error) {
         if (
           value.taskId === caller.taskId ||
+          `workspace:${value.id}` === caller.taskId ||
           value.tasks?.[caller.taskId] ||
-          (targetTaskId && (value.taskId === targetTaskId || value.tasks?.[targetTaskId]))
+          (targetTaskId &&
+            (value.taskId === targetTaskId ||
+              `workspace:${value.id}` === targetTaskId ||
+              value.tasks?.[targetTaskId]))
         )
           throw error;
         this.deps.reportError?.(error, value.id);
@@ -1631,14 +2207,15 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     grantedProjectIds: string[] = [],
     dependsOn: string[] = [],
     documentRefs: ManagementDocumentReference[] = [],
-    optimizationRunId?: string
+    optimizationRunId?: string,
+    requestId?: string
   ): Promise<void> {
     const refs = documentReferencesSchema.parse(documentRefs);
     await this.assertDelegationGrants(caller, grantedProjectIds);
     await this.ownership.runExclusive('ownership', async () => {
       const records = await this.accessRecords(caller, params.id);
       const record = records.find(
-        (entry) => entry.taskId === caller.taskId || entry.tasks[caller.taskId]
+        (entry) => this.isWorkspaceCaller(entry, caller) || entry.tasks[caller.taskId]
       );
       if (!record) {
         if (dependsOn.length || refs.length)
@@ -1652,6 +2229,9 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         throw new Error(
           'The task belongs to another main task workspace. Explicitly take it over before controlling it.'
         );
+      const workspaceContext = this.deps.agentFiles
+        ? (await this.getWorkspaceAgentFile(record.id)).metadata
+        : undefined;
       await this.locks.runExclusive(record.id, async () => {
         const latest = await this.get(record.id);
         if (latest.tasks[params.id]) return;
@@ -1711,8 +2291,60 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
                   conversationId: caller.conversationId,
                   autoContinue: (latest.resultRoutingPolicy ?? 'origin-auto') === 'origin-auto',
                 },
+          ...(workspaceContext && {
+            workspaceContext: {
+              fileRevision: workspaceContext.fileRevision,
+              contentDigest: workspaceContext.contentDigest,
+            },
+          }),
           ...(grantedProjectIds.length && { grantedProjectIds: [...new Set(grantedProjectIds)] }),
         };
+        const initialConversation = params.taskConfig.initialConversation;
+        if (initialConversation) {
+          const selection = (
+            params as CreateTaskParams & { selectionSnapshot?: DelegationSelectionSnapshot }
+          ).selectionSnapshot;
+          const now = Date.now();
+          const runId = randomUUID();
+          const model = selection?.values.model ?? initialConversation.sourceModel ?? undefined;
+          const supplierId = selection?.values.supplierId ?? initialConversation.supplierId;
+          const effort = selection?.values.effort ?? initialConversation.effort;
+          latest.agentRuns[runId] = {
+            id: runId,
+            requestId: requestId ?? params.id,
+            requestFingerprint:
+              selection?.fingerprint ??
+              createHash('sha256')
+                .update(JSON.stringify(['worker', params.id, requestId]))
+                .digest('hex'),
+            owner: { kind: 'task', taskId: params.id },
+            projectId: params.projectId,
+            taskId: params.id,
+            conversationId: initialConversation.id,
+            state: 'starting',
+            snapshot: {
+              version: '1',
+              agent: selection?.values.agent ?? initialConversation.provider,
+              ...(model && { model }),
+              ...(supplierId && { supplierId }),
+              ...(effort !== undefined && { effort }),
+              permissionMode:
+                selection?.version === '2'
+                  ? selection.values.permissionMode
+                  : initialConversation.autoApprove
+                    ? 'full'
+                    : 'ask',
+              transport: initialConversation.type === 'acp' ? 'chat' : 'terminal',
+              fileRevision: workspaceContext?.fileRevision ?? 1,
+              contentDigest:
+                workspaceContext?.contentDigest ?? createHash('sha256').update('').digest('hex'),
+              frozenAt: now,
+            },
+            launchParams: params,
+            startedAt: now,
+            updatedAt: now,
+          };
+        }
         if (optimizationRunId) {
           const run = latest.optimizationRuns[optimizationRunId];
           if (!run) throw new Error('The optimization run no longer exists.');
@@ -1785,10 +2417,19 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         if (!task) throw new Error('The planned task is unavailable.');
         if (task.dependencyResults) return null;
         const actor: AgentCaller = {
-          taskId: latest.taskId,
+          taskId: this.runtimeTaskId(latest) ?? `workspace:${latest.id}`,
           projectId: latest.projectId,
-          conversationId: latest.conversationId,
-          providerId: latest.primary.agent ?? 'coordinator',
+          conversationId:
+            latest.notificationConversationId ??
+            latest.legacyRuntime?.conversationId ??
+            latest.inboxConversationId ??
+            `workspace-inbox:${latest.id}`,
+          providerId:
+            Object.values(latest.agentRuns).sort(
+              (left, right) => right.startedAt - left.startedAt
+            )[0]?.snapshot.agent ??
+            latest.legacyRuntime?.primary.agent ??
+            'coordinator',
           title: latest.name,
           cwd: null,
         };
@@ -1843,7 +2484,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     return this.ownership.runExclusive('ownership', () =>
       this.locks.runExclusive(id, async () => {
         const record = await this.get(id);
-        if (caller && caller.taskId !== record.taskId)
+        if (caller && !this.isWorkspaceCaller(record, caller))
           throw new Error(
             'Only a conversation in this main task workspace can cancel this planned task.'
           );
@@ -1871,6 +2512,39 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         task.taskCreated = true;
         await this.save(latest);
       });
+    });
+  }
+  async markAgentRunStarted(taskId: string): Promise<void> {
+    await this.markWorkerRunState(taskId, 'running');
+  }
+  async markAgentRunFailed(taskId: string, error: unknown): Promise<void> {
+    await this.markWorkerRunState(
+      taskId,
+      'failed',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+  private async markWorkerRunState(
+    taskId: string,
+    state: Extract<AgentRun['state'], 'running' | 'failed'>,
+    error?: string
+  ): Promise<void> {
+    const owner = (await this.list({ includeDeleted: true })).find((record) =>
+      Object.values(record.agentRuns).some(
+        (run) => run.owner.kind === 'task' && run.owner.taskId === taskId
+      )
+    );
+    if (!owner) return;
+    await this.locks.runExclusive(owner.id, async () => {
+      const record = await this.get(owner.id);
+      const run = Object.values(record.agentRuns)
+        .filter((entry) => entry.owner.kind === 'task' && entry.owner.taskId === taskId)
+        .sort((left, right) => right.startedAt - left.startedAt)[0];
+      if (!run) return;
+      run.state = state;
+      run.error = error;
+      run.updatedAt = Date.now();
+      await this.save(record);
     });
   }
   private async codeTask(taskId: string, records: Coordinator[]) {
@@ -1999,18 +2673,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
             );
           }
           const changed = source ? [source, next] : [next];
-          await this.deps.store.setManyOrThrow(
-            changed.map((entry) => ({
-              key: entry.id,
-              value: coordinatorRecord.schema.parse(entry),
-            }))
-          );
-          for (const entry of changed)
-            this.deps.emit({
-              coordinatorId: entry.id,
-              projectId: entry.projectId,
-              taskId: entry.taskId,
-            });
+          await this.saveMany(changed);
           return next;
         })
       )
@@ -2026,10 +2689,18 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       throw new Error('Choose an available code task.');
     await this.deps.assertProjectAvailable(task.projectId);
     const caller: AgentCaller = {
-      taskId: record.taskId,
-      conversationId: record.conversationId,
+      taskId: this.runtimeTaskId(record) ?? `workspace:${record.id}`,
+      conversationId:
+        record.notificationConversationId ??
+        record.legacyRuntime?.conversationId ??
+        record.inboxConversationId ??
+        `workspace-inbox:${record.id}`,
       projectId: record.projectId,
-      providerId: record.primary.agent ?? 'coordinator',
+      providerId:
+        Object.values(record.agentRuns).sort((left, right) => right.startedAt - left.startedAt)[0]
+          ?.snapshot.agent ??
+        record.legacyRuntime?.primary.agent ??
+        'coordinator',
       title: record.name,
       cwd: null,
     };
@@ -2052,13 +2723,13 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     input: TaskResult
   ): Promise<{ eventId: string; version: number }> {
     const record = (await this.list()).find((entry) => entry.tasks[taskId]);
-    if (!record || (caller.taskId !== taskId && caller.taskId !== record.taskId))
+    if (!record || (caller.taskId !== taskId && !this.isWorkspaceCaller(record, caller)))
       throw new Error('This task is not assigned to this caller.');
     const result = taskResultSchema.parse(input);
     const fingerprint = createHash('sha256').update(JSON.stringify(result)).digest('hex');
     const receipt = await this.locks.runExclusive(record.id, async () => {
       const latest = await this.get(record.id);
-      if (caller.taskId !== taskId && caller.taskId !== latest.taskId)
+      if (caller.taskId !== taskId && !this.isWorkspaceCaller(latest, caller))
         throw new Error(
           'Only a conversation in this main task workspace can submit another task result.'
         );
@@ -2094,7 +2765,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     return receipt;
   }
   async acknowledge(caller: AgentCaller, eventIds: string[]): Promise<void> {
-    const record = await this.getByTask(caller.taskId);
+    const record = (await this.list()).find((entry) => this.isWorkspaceCaller(entry, caller));
     if (!record)
       throw new Error('Only a conversation in this main task workspace can acknowledge results.');
     await this.locks.runExclusive(record.id, async () => {
@@ -2116,7 +2787,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
   ): Promise<Coordinator> {
     return this.locks.runExclusive(id, async () => {
       const record = await this.get(id);
-      if (caller && caller.taskId !== record.taskId)
+      if (caller && !this.isWorkspaceCaller(record, caller))
         throw new Error('Only a conversation in this main task workspace can review this task.');
       const task = record.tasks[taskId];
       if (!task?.result) throw new Error('This task has no submitted result to review.');
@@ -2169,10 +2840,16 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
   }
   /** Restores unconfirmed notifications after process restart and repairs task status projections. */
   async recover(): Promise<void> {
-    for (const record of await this.list()) {
+    for (const record of await this.list({ includeDeleted: true })) {
       try {
         await this.locks.runExclusive(record.id, async () => {
           const latest = await this.get(record.id);
+          if (latest.deletedAt) {
+            // Trash is reversible. Keep its protected context alongside the metadata, but do not
+            // revive tasks, conversations or result delivery while it remains deleted.
+            if (this.deps.agentFiles) await this.save(latest);
+            return;
+          }
           let changed = false;
           for (const task of Object.values(latest.tasks)) {
             if (['done', 'cancelled'].includes(task.state)) continue;
@@ -2181,12 +2858,22 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
             task.blockedReason = 'Task record no longer exists.';
             changed = true;
           }
+          for (const run of Object.values(latest.agentRuns)) {
+            if (!['starting', 'running', 'idle', 'stopping'].includes(run.state)) continue;
+            if (await this.deps.getTask(run.taskId)) continue;
+            run.state = 'failed';
+            run.error = '对应的 Task 或运行资源已不存在。';
+            run.updatedAt = Date.now();
+            changed = true;
+          }
           for (const event of latest.events)
             if (event.state === 'queued') {
               event.state = 'pending';
               changed = true;
             }
-          if (changed) await this.save(latest);
+          // Startup recovery also validates the protected workspace context so migrated records,
+          // missing files and external edits are repaired before a new run can start.
+          if (changed || this.deps.agentFiles) await this.save(latest);
           for (const task of Object.values(latest.tasks)) {
             if (task.state === 'assigned' || task.state === 'blocked' || task.state === 'cancelled')
               continue;
@@ -2198,7 +2885,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
             }
           }
         });
-        await this.deliverPending(record.id);
+        if (!record.deletedAt) await this.deliverPending(record.id);
       } catch (error) {
         this.deps.reportError?.(error, record.id);
       }
@@ -2230,7 +2917,7 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         if (!route || route.kind === 'workspace' || !route.autoContinue) continue;
         const origin = await this.deps.getConversation(route.conversationId);
         const originProjectId = origin
-          ? origin.taskId === record.taskId
+          ? this.workspaceTaskIds(record).has(origin.taskId)
             ? record.projectId
             : record.tasks[origin.taskId]?.projectId
           : undefined;
@@ -2245,11 +2932,12 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         }
         const result = event.result;
         try {
+          const workspaceContext = await this.workspaceAgentFileContext(record);
           await this.deps.deliver(
             record,
             event.id,
             `Task "${record.tasks[event.taskId]?.name ?? event.taskId}" submitted a result (version ${event.version}): ${result.summary}`,
-            `${instruction}\nResult event ${event.id}, task ${event.taskId}, version ${event.version}:\n${JSON.stringify(result)}`,
+            `${workspaceContext}${instruction}\nResult event ${event.id}, task ${event.taskId}, version ${event.version}:\n${JSON.stringify(result)}`,
             route.conversationId,
             origin.taskId,
             origin.projectId

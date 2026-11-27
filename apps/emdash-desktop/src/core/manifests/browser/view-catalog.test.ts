@@ -13,6 +13,7 @@ describe('viewCatalog', () => {
       'automations',
       'project',
       'task',
+      'main-task-workspace',
       'settings',
     ]);
   });
@@ -62,6 +63,7 @@ describe('viewCatalog', () => {
       automations: 'automations_viewed',
       project: 'project_viewed',
       task: 'task_viewed',
+      'main-task-workspace': 'main_task_workspace_viewed',
       settings: 'settings_viewed',
     });
   });

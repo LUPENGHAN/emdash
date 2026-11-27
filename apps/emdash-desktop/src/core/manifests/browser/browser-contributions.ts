@@ -22,6 +22,7 @@ export const featureViewRuntimes = [
   ...projectsBrowserContributions.views,
   ...settingsBrowserContributions.views,
   ...tasksBrowserContributions.views,
+  ...coordinationBrowserContributions.views,
 ] as const;
 
 export const featureModalDefs = [

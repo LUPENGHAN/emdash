@@ -46,6 +46,8 @@ type Dependencies = {
   ): Promise<void>;
   getBlocker?(taskId: string): Promise<string | null>;
   onCreated?(taskId: string): Promise<void>;
+  onStarted?: TaskDelegationDependencies['onStarted'];
+  onFailed?: TaskDelegationDependencies['onFailed'];
   recoveryContext?: TaskDelegationDependencies['recoveryContext'];
   onStateChange?: TaskDelegationDependencies['onStateChange'];
   onPrepared?(
@@ -67,6 +69,8 @@ export function createBackendTaskDelegation(deps: Dependencies): TaskDelegationS
     onPrepared: deps.onPrepared,
     getBlocker: deps.getBlocker,
     onCreated: deps.onCreated,
+    onStarted: deps.onStarted,
+    onFailed: deps.onFailed,
     recoveryContext: deps.recoveryContext,
     onStateChange: deps.onStateChange,
     prepare: async (caller, request, ids): Promise<PreparedTaskDelegation> => {
@@ -147,11 +151,15 @@ export function createBackendTaskDelegation(deps: Dependencies): TaskDelegationS
               : { type: 'local', branch: base.branch },
         };
       }
-      if (ids.role === 'coordination' && !request.prompt)
+      if (!request.prompt || request.start === false)
         return {
           id: ids.taskId,
           projectId,
-          taskConfig: { version: '1', name: request.name, role: 'coordination' },
+          taskConfig: {
+            version: '1',
+            name: request.name,
+            ...(ids.role && { role: ids.role }),
+          },
           workspaceConfig: { version: '2', git, workspace },
         };
       const agentId = request.providerId ?? caller.providerId;

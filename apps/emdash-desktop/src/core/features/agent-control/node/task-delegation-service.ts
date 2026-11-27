@@ -93,6 +93,17 @@ export type TaskDelegationDependencies = {
   start(params: CreateTaskParams): Promise<void>;
   getBlocker?(taskId: string): Promise<string | null>;
   onCreated?(taskId: string): Promise<void>;
+  onStarted?(
+    caller: AgentCaller,
+    params: CreateTaskParams,
+    request: CreateDelegatedTask
+  ): Promise<void>;
+  onFailed?(
+    caller: AgentCaller,
+    params: CreateTaskParams,
+    request: CreateDelegatedTask,
+    error: unknown
+  ): Promise<void>;
   recoveryContext?(
     params: CreateTaskParams,
     fallback: AgentCaller
@@ -113,6 +124,7 @@ function requestFingerprint(request: CreateDelegatedTask, projectId: string): st
         request.name,
         request.baseBranch,
         request.prompt,
+        ...(request.start !== undefined ? [{ start: request.start }] : []),
         request.providerId,
         request.model,
         request.supplierId,
@@ -307,6 +319,7 @@ export class TaskDelegationService {
           await this.deps.start(record.params);
         }
         await persist({ phase: 'started' });
+        await this.deps.onStarted?.(caller, record.params, request);
       }
       return reply();
     } catch (error) {
@@ -314,6 +327,7 @@ export class TaskDelegationService {
         ...record,
         error: error instanceof Error ? error.message : String(error),
       });
+      await this.deps.onFailed?.(caller, record.params, request, error);
       throw error;
     }
   }

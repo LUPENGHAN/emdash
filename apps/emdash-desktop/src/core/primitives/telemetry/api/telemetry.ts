@@ -15,7 +15,13 @@ type SpawnCountProps = {
   [P in SpawnPurpose as `spawns_${P}`]?: number;
 };
 
-export type FocusView = 'home' | 'project' | 'task' | 'settings' | 'automations';
+export type FocusView =
+  | 'home'
+  | 'project'
+  | 'task'
+  | 'main-task-workspace'
+  | 'settings'
+  | 'automations';
 export type FocusMainPanel = 'agents' | 'editor' | 'diff' | 'browser' | 'terminal';
 export type FocusedRegion = 'main' | 'bottom';
 
@@ -63,6 +69,7 @@ export type TelemetryEventProperties = {
   home_viewed: { from_view: FocusView | null };
   project_viewed: { from_view: FocusView | null };
   task_viewed: { from_view: FocusView | null };
+  main_task_workspace_viewed: { from_view: FocusView | null };
   settings_viewed: { from_view: FocusView | null };
   automations_viewed: { from_view: FocusView | null };
 

@@ -96,7 +96,7 @@ it('offers model-supported efforts and persists restoring the model default', as
   await expect
     .element(page.getByRole('option', { name: 'High', exact: true }))
     .not.toBeInTheDocument();
-  await page.getByRole('option', { name: 'Follow model / agent default' }).click();
+  await page.getByRole('option', { name: '跟随模型或 Agent 默认值' }).click();
   expect(mocks.update).toHaveBeenCalledWith({ ...mocks.config, effort: undefined });
 });
 

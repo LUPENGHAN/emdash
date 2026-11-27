@@ -22,12 +22,9 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { when } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useState } from 'react';
 import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
-import { getTaskManagerStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
-import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { useModalController, useOpenModal } from '@core/manifests/browser/modal-api';
 import { defineModal } from '@core/primitives/modals/react';
 import { useNavigate, useViewParams } from '@core/primitives/navigation/browser/navigation-hooks';
@@ -35,6 +32,7 @@ import { getCoordinationClient } from '../api/browser/client';
 import { useCoordinators } from '../api/browser/use-coordinators';
 import { isMainAgentHostProject } from '../api/main-agent-host';
 import { getCoordinatorActionAvailability, type Coordinator } from '../api/types';
+import { mainTaskWorkspaceViewDef } from '../contributions/views';
 
 const workspaceFilterLabels = {
   current: '当前工作区',
@@ -114,8 +112,7 @@ export function CrossProjectMainAgents() {
     [filter, query.data, sort]
   );
   const { navigate } = useNavigate();
-  const active = useViewParams(taskViewDef);
-  const [opening, setOpening] = useState<string>();
+  const active = useViewParams(mainTaskWorkspaceViewDef);
   const [acting, setActing] = useState<string>();
   const [editing, setEditing] = useState<string>();
   const [draftName, setDraftName] = useState('');
@@ -125,22 +122,7 @@ export function CrossProjectMainAgents() {
 
   const openWorkspace = (record: Coordinator) => {
     if (record.deletedAt) return;
-    setOpening(record.id);
-    void getCoordinationClient()
-      .then((client) => client.open({ id: record.id }))
-      .then(async (opened) => {
-        await when(() => !!getTaskManagerStore(opened.projectId), { timeout: 20000 });
-        const manager = getTaskManagerStore(opened.projectId);
-        if (!manager) throw new Error('主任务工作区的兼容项目不可用。');
-        await manager.loadTasks();
-        navigate(taskViewDef({ projectId: opened.projectId, taskId: opened.taskId }));
-      })
-      .catch((error) =>
-        toast.error('无法打开主任务工作区', {
-          description: String(error),
-        })
-      )
-      .finally(() => setOpening(undefined));
+    navigate(mainTaskWorkspaceViewDef({ workspaceId: record.id }));
   };
 
   const runAction = async (
@@ -350,9 +332,9 @@ export function CrossProjectMainAgents() {
               <ContextMenu.Trigger>
                 <button
                   type="button"
-                  aria-current={active?.taskId === record.taskId ? 'page' : undefined}
+                  aria-current={active?.workspaceId === record.id ? 'page' : undefined}
                   aria-disabled={record.deletedAt ? true : undefined}
-                  disabled={opening === record.id || acting === record.id}
+                  disabled={acting === record.id}
                   className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-background-tertiary-1 disabled:opacity-60 aria-[current=page]:bg-background-tertiary-2"
                   onClick={() => openWorkspace(record)}
                 >

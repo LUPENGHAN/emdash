@@ -1,4 +1,5 @@
 import { automationsViewDef } from '@core/features/automations/contributions/views';
+import { mainTaskWorkspaceViewDef } from '@core/features/coordination/contributions/views';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
@@ -10,6 +11,7 @@ export const viewCatalog = defineViewCatalog([
   automationsViewDef,
   projectViewDef,
   taskViewDef,
+  mainTaskWorkspaceViewDef,
   settingsViewDef,
 ] as const);
 

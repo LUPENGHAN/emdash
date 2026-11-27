@@ -264,7 +264,7 @@ it('pushes exactly the frozen task commit, targets the configured organization b
   expect(await t.git('rev-parse', 'develop')).toBe(t.baseline);
   t.owner('pr-replacement');
   await expect(t.service().run(t.input.taskId, t.input.requestId, t.caller)).rejects.toThrow(
-    'current responsible'
+    'responsible main task workspace'
   );
   const result = await t.service().run(t.input.taskId, t.input.requestId, {
     ...t.caller,

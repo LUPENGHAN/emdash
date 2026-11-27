@@ -80,7 +80,7 @@ async function setup() {
     git: client(gitContract, connect(gp.left)),
   };
   const record: Coordinator = {
-    version: '13',
+    version: '14',
     id: 'project:project',
     kind: 'project',
     name: 'Main agent',
@@ -90,6 +90,8 @@ async function setup() {
     conversationId: 'conversation',
     primary: {},
     delegationDefaults: {},
+    conversations: {},
+    agentRuns: {},
     autoResumeResults: false,
     tasks: {},
     events: [],

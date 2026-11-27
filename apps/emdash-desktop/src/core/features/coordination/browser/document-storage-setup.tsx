@@ -24,7 +24,7 @@ export const DocumentStorageSetup = observer(function DocumentStorageSetup({
     setError(undefined);
     try {
       await (await getCoordinationClient()).createDocumentStorage({ id: record.id, projectId });
-      await queryClient.invalidateQueries({ queryKey: ['coordinator', record.taskId] });
+      await queryClient.invalidateQueries({ queryKey: ['coordinator-workspace', record.id] });
       await queryClient.invalidateQueries({ queryKey: ['coordinator-documents', record.id] });
     } catch (cause) {
       setError(String(cause));
@@ -40,7 +40,7 @@ export const DocumentStorageSetup = observer(function DocumentStorageSetup({
       await (
         await getCoordinationClient()
       ).cancelDocumentStorageSetup({ id: record.id, taskId: record.documentStorage.taskId });
-      await queryClient.invalidateQueries({ queryKey: ['coordinator', record.taskId] });
+      await queryClient.invalidateQueries({ queryKey: ['coordinator-workspace', record.id] });
     } catch (cause) {
       setError(String(cause));
     } finally {

@@ -202,6 +202,8 @@ export type AgentControlAction =
       baseBranch?: string;
       /** An agent to start in the new task with this first message. */
       prompt?: string;
+      /** Explicitly create the Task/worktree without launching an Agent, even when a prompt is saved. */
+      start?: boolean;
       providerId?: string;
       model?: string;
       supplierId?: string;

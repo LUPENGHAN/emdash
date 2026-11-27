@@ -14,7 +14,7 @@ afterEach(() => {
   fixture.close();
 });
 
-it('restores coordinator identity, defaults, result snapshots and acknowledgment from SQLite', async () => {
+it('restores workspace identity, result snapshots, routing and acknowledgment from SQLite', async () => {
   const deliver = vi.fn(async () => {});
   const service = (): CoordinatorService =>
     new CoordinatorService({
@@ -88,10 +88,9 @@ it('restores coordinator identity, defaults, result snapshots and acknowledgment
   );
   await restarted.recover();
   expect(deliver).toHaveBeenCalledOnce();
-  expect((await restarted.getByTask(main.taskId))?.delegationDefaults).toEqual({
-    agent: 'codex',
-    effort: 'high',
-  });
+  // Runtime defaults were a v14 compatibility input. v15 intentionally strips them
+  // from durable workspace records so reopening a workspace never resolves an Agent.
+  expect((await restarted.getByTask(main.taskId))?.delegationDefaults).toEqual({});
   expect((await restarted.getByTask(main.taskId))?.tasks.worker.result?.unresolved).toEqual([
     'Needs review',
   ]);
@@ -102,7 +101,8 @@ it('restores coordinator identity, defaults, result snapshots and acknowledgment
   expect((await service().ensureProject('project')).taskId).toBe(main.taskId);
   await restarted.bindConversation(record.id, 'replacement-main', true);
   const switched = await service().getByTask(record.taskId);
-  expect(switched?.conversationId).toBe('replacement-main');
+  expect(switched?.notificationConversationId).toBe('replacement-main');
+  expect(switched?.conversationId).toBe(record.conversationId);
   expect(switched?.tasks.worker.result?.summary).toBe('Implemented');
   expect(switched?.events[0].state).toBe('acknowledged');
 });

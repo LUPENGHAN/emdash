@@ -74,16 +74,20 @@ vi.mock('@core/manifests/browser/modal-api', () => ({
 
 function workspace(overrides: Partial<Coordinator> = {}): Coordinator {
   return {
-    version: '13',
+    version: '15',
     id: 'cross:workspace',
     kind: 'cross-project',
     name: '缓存命中率排查',
     projectId: 'management',
     projectIds: [],
-    taskId: 'main-task',
-    conversationId: 'main-conversation',
-    primary: { agent: 'codex' },
-    delegationDefaults: {},
+    legacyRuntime: {
+      taskId: 'main-task',
+      conversationId: 'main-conversation',
+      primary: { agent: 'codex' },
+      delegationDefaults: {},
+    },
+    conversations: {},
+    agentRuns: {},
     autoResumeResults: false,
     tasks: {},
     events: [],
@@ -97,7 +101,7 @@ function workspace(overrides: Partial<Coordinator> = {}): Coordinator {
     createdAt: 1,
     updatedAt: 1,
     ...overrides,
-  };
+  } as Coordinator;
 }
 
 beforeAll(() => {
@@ -176,7 +180,12 @@ describe('Main Agent workspace context menu', () => {
     state.records = Array.from({ length: 24 }, (_, index) =>
       workspace({
         id: `cross:workspace-${index}`,
-        taskId: `main-task-${index}`,
+        legacyRuntime: {
+          taskId: `main-task-${index}`,
+          conversationId: `main-conversation-${index}`,
+          primary: {},
+          delegationDefaults: {},
+        },
         name: `主任务工作区 ${index + 1}`,
       })
     );
