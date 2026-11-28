@@ -250,23 +250,31 @@ describe('main agent coordination', () => {
     expect((await test.service.list())[0]?.name).toBe('主任务工作区');
   });
 
-  it('opens a workspace without creating a task, worktree or conversation', async () => {
+  it('opens one stable ordinary Task workspace without starting an agent', async () => {
     const test = setup();
-    const first = await test.service.openProject('project');
-    await new CoordinatorService(test.deps).openProject('project');
-    expect(test.resources.prepare).not.toHaveBeenCalled();
-    expect(test.resources.create).not.toHaveBeenCalled();
-    expect(first.params).toBeUndefined();
-    expect(first.legacyRuntime).toBeUndefined();
+    const workspace = await test.service.ensureProject('project');
+    const firstTarget = await test.service.openWorkspaceTask(workspace.id);
+    const secondTarget = await new CoordinatorService(test.deps).openWorkspaceTask(workspace.id);
+    const first = await test.service.open(workspace.id);
+    expect(test.resources.prepare).toHaveBeenCalledOnce();
+    expect(test.resources.create).toHaveBeenCalledOnce();
+    expect(test.resources.activate).toHaveBeenCalledTimes(2);
+    expect(first.legacyRuntime).toMatchObject({
+      taskId: expect.any(String),
+      conversationId: expect.any(String),
+      compatibilityRuntimeState: 'provisioned',
+      params: { taskConfig: { role: 'coordination' } },
+    });
+    expect(secondTarget).toEqual(firstTarget);
+    expect(first.params).toEqual(first.legacyRuntime?.params);
     expect(first.conversations).toEqual({});
     expect(first.agentRuns).toEqual({});
-    expect(test.resources.activate).not.toHaveBeenCalled();
     expect(test.resources.start).not.toHaveBeenCalled();
-    expect(test.deps.defaultAgent).not.toHaveBeenCalled();
+    expect(test.deps.defaultAgent).toHaveBeenCalledOnce();
     expect(test.deps.resolveSelection).not.toHaveBeenCalled();
     const instructions = await test.service.instructionsForTask(first.taskId);
     expect(instructions).toContain('main task workspace');
-    expect(instructions).toContain('There is no privileged conversation or lead role');
+    expect(instructions).toContain('Use native subagents');
   });
 
   it('creates an empty workspace conversation without resolving or starting a runtime', async () => {

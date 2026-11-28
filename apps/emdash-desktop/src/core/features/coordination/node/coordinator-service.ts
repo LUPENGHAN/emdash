@@ -127,7 +127,8 @@ const instruction = `You are working in an app-level Emdash main task workspace.
 Keep workspace work items separate from Project requirements: work items describe this workspace's outcomes and analysis, while requirements remain the Project backlog authority.
 Before planning or updating a cross-project solution, call get_main_agent_context to read linked-project requirements, project decisions and global memory together.
 Coordinate existing Emdash tasks through MCP.
-Delegate implementation into task worktrees; keep code changes on their own branches.
+Use native subagents for parallel analysis, review and bounded work inside this workspace. They share the root Agent environment and do not need separate Emdash tasks.
+Create an Emdash task only when work genuinely needs an isolated worktree, branch or independently reviewable delivery unit; do not turn every delegated subtask into a new task process.
 Specify a stable request_id when creating a task and reuse it for retries. You may select agent, supplier_id, model and effort. Use depends_on for tasks that must wait for approved prerequisite results. Attach only relevant workspace documents with document_refs; their versions and content are frozen for that task.
 If a saved task fails to start, inspect get_task_status and use retry_task with its task ID after fixing the failure. This also works after a receiver switch or explicit task takeover; do not create a replacement task to recover startup.
 Use create_pull_request with the assigned task ID and a stable request_id to push its code branch and open a PR. Specify the push remote and target repository/branch when project defaults are insufficient. Inspect get_task_status.pullRequests and use retry_pull_request to resume a saved request without changing its frozen source or target.
@@ -1087,6 +1088,62 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     await this.deps.assertProjectAvailable(projectId);
     const record = await this.ensureProject(projectId);
     return this.open(record.id);
+  }
+  async openWorkspaceTask(id: string): Promise<{ projectId: string; taskId: string }> {
+    return this.locks.runExclusive(id, async () => {
+      const record = await this.get(id);
+      if (record.deletedAt) throw new Error('该工作区位于 Trash（废纸篓），请先恢复。');
+      await this.deps.assertProjectAvailable(record.projectId);
+      const runtime = this.deps.resources();
+      let binding = record.legacyRuntime;
+      if (!binding) {
+        binding = {
+          taskId: randomUUID(),
+          conversationId: randomUUID(),
+          primary: { agent: await this.deps.defaultAgent() },
+          delegationDefaults: {},
+        };
+        record.legacyRuntime = binding;
+      }
+      if (!binding.params) {
+        const providerId = binding.primary.agent ?? (await this.deps.defaultAgent());
+        const params = await runtime.prepare(
+          {
+            taskId: binding.taskId,
+            conversationId: binding.conversationId,
+            projectId: record.projectId,
+            providerId,
+            title: record.name,
+            cwd: null,
+          },
+          {
+            kind: 'create_task',
+            projectId: record.projectId,
+            name: record.name,
+          },
+          {
+            taskId: binding.taskId,
+            conversationId: binding.conversationId,
+            role: 'coordination',
+          }
+        );
+        params.taskConfig.role = 'coordination';
+        params.taskConfig.initialConversation = undefined;
+        binding.primary = { ...binding.primary, agent: providerId };
+        binding.params = params;
+        binding.compatibilityRuntimeState = 'task-only';
+        await this.save(record);
+      }
+      const state = await runtime.findTask(binding.taskId, record.projectId);
+      if (state === 'deleted') throw new Error('统一协调区的 Task 已被删除，请先恢复对应项目。');
+      if (state === 'missing') await runtime.create(binding.params);
+      await runtime.activate(binding.taskId, record.projectId);
+      if (binding.compatibilityRuntimeState !== 'provisioned') {
+        binding.compatibilityRuntimeState = 'provisioned';
+        await this.save(record);
+      }
+      return { projectId: record.projectId, taskId: binding.taskId };
+    });
   }
   async open(id: string): Promise<Coordinator> {
     const record = await this.get(id);

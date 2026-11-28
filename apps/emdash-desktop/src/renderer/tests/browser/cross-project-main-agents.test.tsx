@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   setLifecycleState: vi.fn(),
   update: vi.fn(),
   createCrossProject: vi.fn(),
+  openWorkspaceTask: vi.fn(),
+  loadTasks: vi.fn(),
   refetch: vi.fn(),
   navigate: vi.fn(),
 }));
@@ -49,6 +51,7 @@ vi.mock('@core/features/coordination/api/browser/client', () => ({
     setLifecycleState: mocks.setLifecycleState,
     update: mocks.update,
     createCrossProject: mocks.createCrossProject,
+    openWorkspaceTask: mocks.openWorkspaceTask,
   }),
 }));
 
@@ -59,7 +62,7 @@ vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
 }));
 
 vi.mock('@core/features/tasks/api/browser/task-state/task-selectors', () => ({
-  getTaskManagerStore: () => undefined,
+  getTaskManagerStore: () => ({ loadTasks: mocks.loadTasks }),
 }));
 
 vi.mock('@core/primitives/navigation/browser/navigation-hooks', () => ({
@@ -119,6 +122,8 @@ describe('Main Agent workspace context menu', () => {
     for (const mock of Object.values(mocks)) mock.mockReset();
     mocks.confirm.mockResolvedValue({ success: true, data: undefined });
     mocks.refetch.mockResolvedValue(undefined);
+    mocks.openWorkspaceTask.mockResolvedValue({ projectId: 'management', taskId: 'main-task' });
+    mocks.loadTasks.mockResolvedValue(undefined);
     mocks.trash.mockResolvedValue(workspace({ deletedAt: Date.now() }));
     state.records = [workspace()];
     state.projects = [];
@@ -174,6 +179,19 @@ describe('Main Agent workspace context menu', () => {
     expect(create).toBeDefined();
     await act(async () => create!.click());
     expect(mocks.confirm).toHaveBeenCalledWith({});
+  });
+
+  it('opens a workspace through the ordinary Task view', async () => {
+    await act(async () => root.render(<CrossProjectMainAgents />));
+    const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+      button.textContent?.includes('缓存命中率排查')
+    );
+    await act(async () => row?.click());
+    await vi.waitFor(() =>
+      expect(mocks.openWorkspaceTask).toHaveBeenCalledWith({ id: 'cross:workspace' })
+    );
+    expect(mocks.loadTasks).toHaveBeenCalledOnce();
+    expect(mocks.navigate).toHaveBeenCalledOnce();
   });
 
   it('scrolls a long main workspace list inside its bounded sidebar region', async () => {

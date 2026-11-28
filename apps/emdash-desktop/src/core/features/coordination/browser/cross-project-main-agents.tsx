@@ -25,6 +25,8 @@ import {
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useState } from 'react';
 import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
+import { getTaskManagerStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
+import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { useModalController, useOpenModal } from '@core/manifests/browser/modal-api';
 import { defineModal } from '@core/primitives/modals/react';
 import { useNavigate, useViewParams } from '@core/primitives/navigation/browser/navigation-hooks';
@@ -112,7 +114,8 @@ export function CrossProjectMainAgents() {
     [filter, query.data, sort]
   );
   const { navigate } = useNavigate();
-  const active = useViewParams(mainTaskWorkspaceViewDef);
+  const activeWorkspace = useViewParams(mainTaskWorkspaceViewDef);
+  const activeTask = useViewParams(taskViewDef);
   const [acting, setActing] = useState<string>();
   const [editing, setEditing] = useState<string>();
   const [draftName, setDraftName] = useState('');
@@ -120,9 +123,20 @@ export function CrossProjectMainAgents() {
   const openPermanentDelete = useOpenModal('deleteMainAgentModal');
   const openCreate = useOpenModal('createMainAgentModal');
 
-  const openWorkspace = (record: Coordinator) => {
+  const openWorkspace = async (record: Coordinator) => {
     if (record.deletedAt) return;
-    navigate(mainTaskWorkspaceViewDef({ workspaceId: record.id }));
+    setActing(record.id);
+    try {
+      const target = await (await getCoordinationClient()).openWorkspaceTask({ id: record.id });
+      const manager = getTaskManagerStore(target.projectId);
+      if (!manager) throw new Error('统一协调区所属项目当前不可用。');
+      await manager.loadTasks();
+      navigate(taskViewDef(target));
+    } catch (error) {
+      toast.error('无法打开主任务工作区', { description: String(error) });
+    } finally {
+      setActing(undefined);
+    }
   };
 
   const runAction = async (
@@ -332,11 +346,16 @@ export function CrossProjectMainAgents() {
               <ContextMenu.Trigger>
                 <button
                   type="button"
-                  aria-current={active?.workspaceId === record.id ? 'page' : undefined}
+                  aria-current={
+                    activeWorkspace?.workspaceId === record.id ||
+                    activeTask?.taskId === record.legacyRuntime?.taskId
+                      ? 'page'
+                      : undefined
+                  }
                   aria-disabled={record.deletedAt ? true : undefined}
                   disabled={acting === record.id}
                   className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-background-tertiary-1 disabled:opacity-60 aria-[current=page]:bg-background-tertiary-2"
-                  onClick={() => openWorkspace(record)}
+                  onClick={() => void openWorkspace(record)}
                 >
                   <Bot className="size-4 shrink-0" />
                   <span className="min-w-0 flex-1">
@@ -394,7 +413,7 @@ export function CrossProjectMainAgents() {
                   </>
                 ) : (
                   <>
-                    <ContextMenu.Item onClick={() => openWorkspace(record)}>
+                    <ContextMenu.Item onClick={() => void openWorkspace(record)}>
                       <Bot className="size-4" />
                       打开
                     </ContextMenu.Item>

@@ -1,9 +1,11 @@
 import { toast } from '@emdash/ui/react/primitives';
 import { Layers3, Loader2 } from 'lucide-react';
 import { useState } from 'react';
+import { getTaskManagerStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
+import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 import { getCoordinationClient } from '../api/browser/client';
-import { mainTaskWorkspaceViewDef } from '../contributions/views';
+import { getLegacyWorkspaceTaskId } from '../api/types';
 
 export function MainAgentSidebarItem({
   projectId,
@@ -26,7 +28,15 @@ export function MainAgentSidebarItem({
         setBusy(true);
         void getCoordinationClient()
           .then((client) => client.openProject({ projectId }))
-          .then((record) => navigate(mainTaskWorkspaceViewDef({ workspaceId: record.id })))
+          .then(async (record) => {
+            const next = await (await getCoordinationClient()).openWorkspaceTask({ id: record.id });
+            const taskId = getLegacyWorkspaceTaskId(record) ?? next.taskId;
+            if (!taskId) throw new Error('统一协调区的 Task 尚未准备完成。');
+            const manager = getTaskManagerStore(next.projectId);
+            if (!manager) throw new Error('该项目当前不可用。');
+            await manager.loadTasks();
+            navigate(taskViewDef({ projectId: next.projectId, taskId }));
+          })
           .catch((error) => toast.error('无法打开主任务工作区', { description: String(error) }))
           .finally(() => setBusy(false));
       }}

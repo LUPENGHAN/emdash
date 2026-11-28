@@ -218,6 +218,11 @@ export const coordinationContract = defineContract({
     output: z.custom<Coordinator>(),
   }),
   open: procedure({ input: z.object({ id: z.string() }), output: z.custom<Coordinator>() }),
+  openWorkspaceTask: procedure({
+    input: z.object({ id: z.string() }),
+    output: z.object({ projectId: z.string(), taskId: z.string() }),
+    callTimeoutMs: 0,
+  }),
   bindConversation: procedure({
     input: z.object({
       id: z.string(),

@@ -279,7 +279,7 @@ export type Coordinator = {
   projectId: string;
   projectIds: string[];
   projectAccess?: ProjectAccess;
-  /** Read-only compatibility binding for records created before runtime decoupling. */
+  /** Stable ordinary Task workspace used to host the coordinator UI and its root Agent. */
   legacyRuntime?: LegacyWorkspaceRuntime;
   /** @deprecated transient compatibility alias; v15 persistence strips this field. */
   taskId: string;
