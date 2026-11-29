@@ -2,10 +2,11 @@ import type { HostFileRef } from '@emdash/core/primitives/path/api';
 import { EmptyState } from '@emdash/ui/react/components';
 import { toast } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import { openFileStore } from '@core/features/editor/api/browser/open-file-store/open-file-store';
 import type { FilePayload } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
+import type { MarkdownAnnotationResult } from '@core/features/editor/api/markdown-annotation-results';
 import { getMachinesStore } from '@core/features/machines/contributions/app-stores';
 import type { TaskTabContext } from '@core/features/workbench/api/browser/tabs/task-tab-context';
 import { useWorkspace } from '@core/features/workbench/api/browser/task-composition-context';
@@ -26,6 +27,8 @@ import type {
 } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
 import { createTabProvider } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
 import { registerLanguageContext } from '../lsp/language-services';
+import { AnnotationInspectPopover } from './annotation-inspect-popover';
+import { AnnotationSelectionLayer } from './annotation-selection-layer';
 import { EditorProvider, useEditorContext, type EditorInsertPosition } from './editor-provider';
 import { FileContentPreview } from './file-content-preview';
 import { FileContentRenderer } from './file-content-renderer';
@@ -33,8 +36,19 @@ import { FileContentToolbar } from './file-content-toolbar';
 import { FILE_CONTENT_TYPES } from './file-content-types';
 import { FileStatusPlaceholder } from './file-status-placeholder';
 import { FileTabBarItem, FileTabBarItemDragPreview } from './file-tab-item';
+import { useAnnotations } from './markdown-annotation-store';
+import { MarkdownAnnotations } from './markdown-annotations';
 import { importMarkdownImages } from './markdown-image-import';
+import {
+  buildReviewSessionHunks,
+  pendingReviewCount,
+  saveReviewSession,
+  useReviewSessions,
+} from './markdown-review-session';
+import { MarkdownReviewView } from './markdown-review-view';
 import { RecoveredStaleBanner } from './recovered-stale-banner';
+import { SourceAnnotationMarks } from './source-annotation-marks';
+import { useMarkdownAnnotationResults } from './use-markdown-annotation-results';
 
 export interface FileOpenArgs {
   path: string;
@@ -60,7 +74,17 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
   const { insertText, getPositionAtClientPoint } = useEditorContext();
   const [importingImages, setImportingImages] = useState(false);
   const [imageDragActive, setImageDragActive] = useState(false);
+  const [annotationsOpen, setAnnotationsOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [previewInspect, setPreviewInspect] = useState<{ id: string; rect: DOMRect } | null>(null);
+  const annotations = useAnnotations(taskCtx.taskId);
+  const sessions = useReviewSessions(taskCtx.taskId);
+  const { results } = useMarkdownAnnotationResults(
+    taskCtx.taskId,
+    annotations.flatMap((entry) => entry.batchId ?? [])
+  );
   const fileDragDepth = useRef(0);
+  const previewRoot = useRef<HTMLDivElement>(null);
   const liveActionDisabledReason = projectAvailabilityUi.getLiveActionDisabledReason(
     taskCtx.projectId
   );
@@ -84,6 +108,31 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
   const handlesImageDrop = activeFile?.fileKind === 'markdown';
   const canImportImages =
     handlesImageDrop && !activeFile?.readOnly && !blocked && !liveActionDisabledReason;
+  const annotationsAvailable =
+    activeFile?.fileKind === 'markdown' &&
+    activeFile.inWorkspace &&
+    !blocked &&
+    !liveActionDisabledReason;
+  const reviewCount = activeFile ? pendingReviewCount(sessions, activeFile.path) : 0;
+  const inspectedAnnotation = previewInspect
+    ? annotations.find((entry) => entry.id === previewInspect.id)
+    : undefined;
+
+  useEffect(() => {
+    for (const session of sessions) {
+      if (session.status !== 'reviewing') continue;
+      if (session.hunksBuilt) continue;
+      const batchAnnotations = annotations.filter((entry) => entry.batchId === session.batchId);
+      if (batchAnnotations.length === 0) continue;
+      const batchResults = new Map<string, MarkdownAnnotationResult>();
+      for (const entry of batchAnnotations) {
+        const result = results[`${session.batchId}:${entry.id}`];
+        if (result) batchResults.set(entry.id, result);
+      }
+      if (batchResults.size !== batchAnnotations.length) continue;
+      saveReviewSession(buildReviewSessionHunks(session, batchAnnotations, batchResults));
+    }
+  }, [annotations, results, sessions]);
 
   const importImages = useCallback(
     async (files: readonly File[], position?: EditorInsertPosition | null) => {
@@ -162,6 +211,46 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
           canToggle={canToggle}
           importingImages={importingImages}
           onImportImages={(files) => void importImages(files)}
+          annotationCount={annotationsAvailable ? annotations.length : undefined}
+          annotationsOpen={annotationsOpen}
+          onToggleAnnotations={() => setAnnotationsOpen((value) => !value)}
+          reviewCount={annotationsAvailable ? reviewCount : undefined}
+          onOpenReview={() => setReviewOpen(true)}
+        />
+      )}
+      {annotationsAvailable && activeFile && (
+        <AnnotationSelectionLayer
+          taskId={taskCtx.taskId}
+          tab={activeFile}
+          sshConnectionId={workspace.sshConnectionId}
+          previewRoot={previewRoot}
+        />
+      )}
+      {annotationsAvailable && activeFile && (
+        <SourceAnnotationMarks
+          taskId={taskCtx.taskId}
+          tab={activeFile}
+          onOpenPanel={() => setAnnotationsOpen(true)}
+        />
+      )}
+      {annotationsAvailable && activeFile && (
+        <MarkdownAnnotations
+          taskId={taskCtx.taskId}
+          tab={activeFile}
+          sshConnectionId={workspace.sshConnectionId}
+          open={annotationsOpen}
+          onClose={() => setAnnotationsOpen(false)}
+          onOpenReview={() => setReviewOpen(true)}
+        />
+      )}
+      {annotationsAvailable && activeFile && (
+        <MarkdownReviewView
+          taskId={taskCtx.taskId}
+          tab={activeFile}
+          annotations={annotations}
+          sessions={sessions}
+          open={reviewOpen}
+          onClose={() => setReviewOpen(false)}
         />
       )}
       {activeFile && <RecoveredStaleBanner tab={activeFile} />}
@@ -188,9 +277,30 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
           </div>
         ) : null}
         {activeFile && showPreview && (
-          <div className="absolute inset-0">
+          <div
+            className="absolute inset-0"
+            ref={previewRoot}
+            onClickCapture={(event) => {
+              const target = event.target as HTMLElement;
+              const mark = target.closest<HTMLElement>('[data-annotation-id]');
+              const id = mark?.dataset.annotationId;
+              if (!id) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setPreviewInspect({ id, rect: mark.getBoundingClientRect() });
+            }}
+          >
             <FileContentPreview tab={activeFile} />
           </div>
+        )}
+        {previewInspect && inspectedAnnotation && (
+          <AnnotationInspectPopover
+            taskId={taskCtx.taskId}
+            annotation={inspectedAnnotation}
+            rect={previewInspect.rect}
+            onClose={() => setPreviewInspect(null)}
+            onOpenPanel={() => setAnnotationsOpen(true)}
+          />
         )}
         {imageDragActive ? (
           <div className="border-accent pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-lg border-2 border-dashed bg-(--em-surface)/90 text-sm font-medium text-foreground shadow-lg">

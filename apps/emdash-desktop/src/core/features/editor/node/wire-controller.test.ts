@@ -14,6 +14,7 @@ describe('createEditorWireController', () => {
       listBuffers: vi.fn(async () => [{ uri, content: 'recovered', baseHash: null, updatedAt: 1 }]),
     };
     const controller = createEditorWireController({
+      annotationResults: {} as never,
       editorBuffer: editorBuffer as never,
       runtimes: { client: vi.fn() },
     });

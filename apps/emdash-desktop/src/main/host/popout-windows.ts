@@ -11,6 +11,7 @@ import type {
 import { isShutdownInProgress } from '@main/bootstrap/shutdown';
 import { registerExternalLinkHandlers } from '@main/host/externalLinks';
 import { log } from '@main/lib/logger';
+import { isolatePopoutZoom } from './popout-zoom';
 import { APP_ORIGIN } from './protocol';
 
 /** The query a pop-out window's page carries: which record it shows. */
@@ -191,6 +192,7 @@ function createWindow(item: PopoutWindowRecord): void {
   });
   if (item.alwaysOnTop) window.setAlwaysOnTop(true, 'floating');
   if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
+  isolatePopoutZoom(window.webContents);
   windows.set(item.id, window);
 
   const rendererUrl = import.meta.env.DEV

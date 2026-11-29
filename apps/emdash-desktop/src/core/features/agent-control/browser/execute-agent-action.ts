@@ -137,8 +137,6 @@ export async function executeAgentAction(
       return { text: 'Suggested to the user; they can start it from the notification.' };
     }
 
-    case 'read_management_document':
-    case 'write_management_document':
     case 'list_projects':
     case 'get_main_agent_context':
     case 'import_project':
@@ -151,6 +149,7 @@ export async function executeAgentAction(
     case 'retry_task':
     case 'take_over_task':
     case 'submit_task_result':
+    case 'submit_markdown_annotation_results':
     case 'acknowledge_task_results':
     case 'review_task_result':
     case 'add_work_item':

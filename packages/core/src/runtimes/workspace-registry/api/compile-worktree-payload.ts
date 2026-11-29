@@ -22,6 +22,8 @@ export type CompileWorktreePayloadInput = {
   repoPath: string;
   worktreeRoot: string;
   branchName: string;
+  /** Coordination workspaces are stored separately from the code worktree pool. */
+  managementDirectory?: string;
   preservePatterns?: readonly string[];
 };
 
@@ -57,9 +59,13 @@ export function compileWorktreePayload(
   input: CompileWorktreePayloadInput
 ): CompiledWorktreePayload {
   const separator = pathSeparatorFor(input.worktreeRoot);
-  const worktreePoolPath = deriveWorktreePoolPath(input);
+  const worktreePoolPath = input.managementDirectory
+    ? joinPath(worktreeRootParent(input.worktreeRoot, separator), separator, 'main-task-workspaces')
+    : deriveWorktreePoolPath(input);
   const windows = separator === '\\';
-  let branchSegment = sanitizeBranchName(input.branchName, windows);
+  let branchSegment = input.managementDirectory
+    ? sanitizeWindowsSegment(input.managementDirectory, '工作区')
+    : sanitizeBranchName(input.branchName, windows);
   if (windows) {
     branchSegment = shortenWindowsSegment(branchSegment, WINDOWS_BRANCH_SEGMENT_MAX);
     const available = WINDOWS_GENERATED_PATH_BUDGET - worktreePoolPath.length - 1;
@@ -74,6 +80,15 @@ export function compileWorktreePayload(
     branchName: input.branchName,
     preservePatterns: [...(input.preservePatterns ?? [])],
   };
+}
+
+function worktreeRootParent(root: string, separator: '/' | '\\'): string {
+  const normalized = separator === '\\' ? root.replaceAll('/', '\\') : root;
+  const trimmed = normalized.replace(/[\\/]+$/u, '');
+  // A drive or UNC share root cannot move any higher.
+  if (separator === '\\' && (/^\\\\[^\\]+\\[^\\]+$/u.test(trimmed) || /^[A-Z]:$/iu.test(trimmed)))
+    return trimmed;
+  return trimmed.slice(0, Math.max(0, trimmed.lastIndexOf(separator)));
 }
 
 function sanitizeBranchName(branchName: string, windows: boolean): string {

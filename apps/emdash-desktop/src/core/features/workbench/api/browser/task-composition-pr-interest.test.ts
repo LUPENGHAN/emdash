@@ -20,6 +20,7 @@ function harness() {
   const checkout = { hasData: true };
   const space = { isHydrated: true };
   const sections = { pullRequests: true };
+  const taskStore = { data: { type: 'task' } };
   mocks.project.mockReturnValue({
     context: { kind: 'available', context: { get: () => workspaceChrome } },
   });
@@ -30,8 +31,9 @@ function harness() {
     space: { value: space },
     diffView: { value: { changesView: { expandedSections: sections } } },
     _workspace: { value: { get: () => checkout } },
+    _taskStore: { value: taskStore },
   });
-  return { task, chrome, workspaceChrome, checkout, space, sections };
+  return { task, chrome, workspaceChrome, checkout, space, sections, taskStore };
 }
 
 beforeEach(() => {
@@ -109,5 +111,18 @@ describe('TaskComposition PR panel interest', () => {
     }
     mocks.project.mockReturnValue(undefined);
     expect(h.task.isPrPanelVisible).toBe(false);
+  });
+
+  it('treats the document workspace as files-only with no PR panel', () => {
+    const h = harness();
+    h.taskStore.data.type = 'coordination';
+    expect(h.task.sidebarTab).toBe('files');
+    expect(h.task.isPrPanelVisible).toBe(false);
+  });
+
+  it('falls back to files when an ordinary task remembers the overview tab', () => {
+    const h = harness();
+    h.chrome.state.sidebarTab = 'overview';
+    expect(h.task.sidebarTab).toBe('files');
   });
 });

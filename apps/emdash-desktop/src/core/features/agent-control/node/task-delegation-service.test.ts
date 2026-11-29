@@ -35,34 +35,32 @@ function setup() {
       getAll: async () => Object.fromEntries(records),
     },
     authorize: vi.fn(async () => {}),
-    prepare: vi.fn(
-      async (_caller, action, ids): Promise<CreateTaskParams> => ({
-        id: ids.taskId,
-        projectId: action.projectId!,
-        taskConfig: {
-          version: '1',
-          name: action.name,
-          ...(action.prompt && {
-            initialConversation: {
-              id: ids.conversationId,
-              provider: 'claude',
-              type: 'pty',
-              initialPrompt: action.prompt,
-              effort: 'high',
-            },
-          }),
-        },
-        workspaceConfig: {
-          version: '2',
-          git: {
-            kind: 'create-branch',
-            branchName: 'implement',
-            fromBranch: { type: 'local', branch: 'baseline' },
+    prepare: vi.fn(async (_caller, action, ids): Promise<CreateTaskParams> => ({
+      id: ids.taskId,
+      projectId: action.projectId!,
+      taskConfig: {
+        version: '1',
+        name: action.name,
+        ...(action.prompt && {
+          initialConversation: {
+            id: ids.conversationId,
+            provider: 'claude',
+            type: 'pty',
+            initialPrompt: action.prompt,
+            effort: 'high',
           },
-          workspace: { kind: 'new-worktree' },
+        }),
+      },
+      workspaceConfig: {
+        version: '2',
+        git: {
+          kind: 'create-branch',
+          branchName: 'implement',
+          fromBranch: { type: 'local', branch: 'baseline' },
         },
-      })
-    ),
+        workspace: { kind: 'new-worktree' },
+      },
+    })),
     findTask: async (id) => tasks.get(id) ?? 'missing',
     create: vi.fn(async (params) => {
       tasks.set(params.id, 'available');
@@ -441,26 +439,4 @@ describe('waiting delegation recovery', () => {
     expect(test.deps.create).toHaveBeenCalledOnce();
     expect(test.deps.start).toHaveBeenCalledOnce();
   });
-});
-
-it('includes document references and versions in retry identity while preserving an empty reference list', async () => {
-  const { service, deps } = setup();
-  await service.dispatch(caller, request);
-  await expect(service.dispatch(caller, { ...request, documentRefs: [] })).resolves.toBeDefined();
-  await expect(
-    service.dispatch(caller, { ...request, documentRefs: [{ path: 'plan.md' }] })
-  ).rejects.toThrow('different task parameters');
-  const selected = {
-    ...request,
-    requestId: 'with-documents',
-    documentRefs: [{ coordinatorId: 'source', path: 'plan.md', revision: 'disk:1' }],
-  };
-  await service.dispatch(caller, selected);
-  await expect(
-    service.dispatch(caller, {
-      ...selected,
-      documentRefs: [{ ...selected.documentRefs[0], revision: 'disk:2' }],
-    })
-  ).rejects.toThrow('different task parameters');
-  expect(deps.create).toHaveBeenCalledTimes(2);
 });

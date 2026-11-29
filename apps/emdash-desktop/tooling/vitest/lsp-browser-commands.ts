@@ -71,6 +71,7 @@ export const startLspFixture = defineBrowserCommand(
       validate: 'full',
     });
     const controller = createEditorWireController({
+      annotationResults: {} as never,
       runtimes: { client: async () => ok({ lsp: hostWire.client } as never) },
       editorBuffer: {
         saveBuffer: async () => {},

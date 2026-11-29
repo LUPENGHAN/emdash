@@ -1,5 +1,6 @@
 import { observer } from 'mobx-react-lite';
 import { SidebarConversationsList } from '@core/features/conversations/contributions/browser/sidebar-conversations-list';
+import { coordinationBrowserContributions } from '@core/features/coordination/contributions/browser';
 import { EditorFileTree } from '@core/features/editor/contributions/browser/editor-file-tree';
 import { ChangesPanel } from '@core/features/source-control/contributions/browser/changes-panel';
 import { useTaskComposition } from '@core/features/workbench/api/browser/task-composition-context';
@@ -21,12 +22,14 @@ import { useTaskComposition } from '@core/features/workbench/api/browser/task-co
 export const TaskSidebar = observer(function TaskSidebar() {
   const taskView = useTaskComposition();
   const activeTab = taskView.sidebarTab;
+  const OverviewPanel = coordinationBrowserContributions.overviewPanel;
 
   return (
     <div className="h-full min-h-0 overflow-hidden">
       {activeTab === 'conversations' && <SidebarConversationsList />}
       {activeTab === 'changes' && <ChangesPanel />}
       {activeTab === 'files' && <EditorFileTree />}
+      {activeTab === 'overview' && taskView.isCoordinationTask && <OverviewPanel />}
     </div>
   );
 });

@@ -55,6 +55,7 @@ import { getFilesClient } from '@core/features/files/api/browser/client';
 import { downloadFile } from '@core/features/files/api/browser/download-file';
 import { useAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { gitCheckoutStoreToken } from '@core/features/source-control/contributions/browser/workspace-store-tokens';
+import { getRegisteredTaskData } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { openFile as openWorkbenchFile } from '@core/features/workbench/api/browser/open-file';
 import {
   useTaskComposition,
@@ -83,6 +84,10 @@ import { useViewScope } from '@core/primitives/view-scopes/react';
 import { createdFileOpenPlan, selectTreeFileOpen } from './open-changed-file-as-diff';
 
 const MAX_COPY_FILE_BYTES = 10 * 1024 * 1024;
+const EMPTY_GIT_DECORATIONS: FileTreeGitDecorations = {
+  fileStatusByPath: new Map(),
+  directoryStatusByPath: new Map(),
+};
 const PLATFORM = detectPlatformContext().os;
 /** In a browser (remote access) the computer's own file manager is out of reach. */
 const IN_DESKTOP_APP = typeof navigator !== 'undefined' && /Electron\//.test(navigator.userAgent);
@@ -259,7 +264,14 @@ export const EditorFileTree = observer(function EditorFileTree() {
   const activeFile = tabLayout.focusedPane.activeResourceOfKind<FileTabResource>('file');
   const openedPaths = useMemo(() => new Set(editorView.openFilePaths), [editorView.openFilePaths]);
   const fileChanges = gitCheckout.fileChanges;
-  const gitDecorations = useMemo(() => buildFileTreeGitDecorations(fileChanges), [fileChanges]);
+  const taskPayload = getRegisteredTaskData(taskView.projectId, taskView.taskId);
+  // The document workspace has no code baseline: Git change decorations and
+  // changed-file-as-diff would present uncommitted documents as code changes.
+  const isCoordinationTask = taskPayload?.type === 'coordination';
+  const gitDecorations = useMemo(
+    () => (isCoordinationTask ? EMPTY_GIT_DECORATIONS : buildFileTreeGitDecorations(fileChanges)),
+    [fileChanges, isCoordinationTask]
+  );
   const { rootNodes, childrenById } = useMemo(
     () => mapFileTreeData(files?.rootNodes ?? [], files?.childrenById ?? new Map()),
     [files?.childrenById, files?.rootNodes]
@@ -355,7 +367,7 @@ export const EditorFileTree = observer(function EditorFileTree() {
 
   const openFile = (path: string, preview: boolean) => {
     const plan = selectTreeFileOpen({
-      enabled: filesSettings?.openChangedFileAsDiff === true,
+      enabled: !isCoordinationTask && filesSettings?.openChangedFileAsDiff === true,
       relativePath: relativeFileTreePath(workspace.path, path),
       preview,
       unstaged: gitCheckout.unstagedFileChanges,

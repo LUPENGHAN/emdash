@@ -4,6 +4,7 @@ export const REQUIREMENT_TITLE_MAX = 200;
 export const REQUIREMENT_DETAIL_MAX = 10_000;
 /** A project's list stops growing here, so one KV row stays small. */
 export const REQUIREMENTS_PER_PROJECT_MAX = 500;
+export const GLOBAL_TODO_LIST = ':global-todo';
 
 export const requirementSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user') }),

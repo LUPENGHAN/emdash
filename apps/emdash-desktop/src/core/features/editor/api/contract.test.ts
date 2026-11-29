@@ -11,6 +11,9 @@ describe('editorContract', () => {
     expect(editorDomain).toBe('editor');
     expect(Object.keys(editorContract)).toEqual([
       'lsp',
+      'registerMarkdownAnnotationBatch',
+      'readMarkdownAnnotationBatch',
+      'markdownAnnotationEvents',
       'saveBuffer',
       'clearBuffer',
       'clearBuffers',

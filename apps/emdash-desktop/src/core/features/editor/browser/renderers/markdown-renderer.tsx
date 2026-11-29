@@ -1,4 +1,8 @@
-import { Markdown, type MarkdownHeading } from '@emdash/ui/react/components';
+import {
+  Markdown,
+  type MarkdownAnnotationMark,
+  type MarkdownHeading,
+} from '@emdash/ui/react/components';
 import { List, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import {
@@ -13,11 +17,17 @@ import {
 import { resolveWorkspaceResourcePath } from '@core/features/editor/api/browser/renderers/workspace-resource-path';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { readImageFile } from '@core/features/files/api/browser/file-content';
+import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
 import { useWorkspace } from '@core/features/workbench/api/browser/task-composition-context';
 import { hostFileRefFromNativePath } from '@core/primitives/desktop-runtime/api';
 import { useMarkdownLinkOpener } from '@core/primitives/external-links/browser';
 import { usePaneContext } from '@core/primitives/workbench-shell/browser/tabs/pane-context';
+import { locateMarkdownAnchor } from '../task-editor/markdown-annotation-anchor';
+import { useAnnotations } from '../task-editor/markdown-annotation-store';
 import { MarkdownPreviewSearch } from './markdown-preview-search';
+import { useMarkdownPreviewTheme } from './markdown-preview-theme';
+
+const pendingAnnotationStatuses = new Set(['draft', 'sending', 'sent', 'conflict']);
 
 interface MarkdownEditorRendererProps {
   tab: FileTabResource;
@@ -27,6 +37,8 @@ interface MarkdownDocumentPreviewProps {
   content: string;
   containingFilePath: string;
   documentKey: string;
+  sourceOffsets?: boolean;
+  annotationMarks?: readonly MarkdownAnnotationMark[];
 }
 
 /**
@@ -40,12 +52,33 @@ export const MarkdownEditorRenderer = observer(function MarkdownEditorRenderer({
   // component re-renders whenever the buffer content changes or is first populated.
   void tab.bufferVersion;
   const content = tab.bufferText();
+  const { taskId } = useTaskViewContext();
+  const annotations = useAnnotations(taskId);
+  const annotationMarks = useMemo(
+    () =>
+      annotations.flatMap((entry) => {
+        if (entry.path !== tab.path || !pendingAnnotationStatuses.has(entry.status)) return [];
+        const start = locateMarkdownAnchor(content, entry.anchor, false);
+        if (start === null) return [];
+        return [
+          {
+            id: entry.id,
+            start,
+            end: start + entry.anchor.quote.length,
+            status: entry.status,
+          },
+        ];
+      }),
+    [annotations, content, tab.path]
+  );
 
   return (
     <MarkdownDocumentPreview
       content={content}
       containingFilePath={tab.path}
       documentKey={tab.path}
+      sourceOffsets
+      annotationMarks={annotationMarks}
     />
   );
 });
@@ -55,6 +88,8 @@ export function MarkdownDocumentPreview({
   content,
   containingFilePath,
   documentKey,
+  sourceOffsets,
+  annotationMarks,
 }: MarkdownDocumentPreviewProps) {
   const workspace = useWorkspace();
   const workspacePath = workspace.path;
@@ -96,6 +131,7 @@ export function MarkdownDocumentPreview({
     [paneId, documentKey]
   );
   const [allHeadings, setAllHeadings] = useState<MarkdownHeading[]>([]);
+  const markdownTheme = useMarkdownPreviewTheme();
   const headings = useMemo(
     () => allHeadings.filter((heading) => heading.depth <= 3),
     [allHeadings]
@@ -163,11 +199,13 @@ export function MarkdownDocumentPreview({
           <Markdown
             content={content}
             variant="full"
-            className="mx-auto w-full max-w-3xl px-8 py-8"
+            className={`markdown-document markdown-document--${markdownTheme} mx-auto w-full px-8 py-8`}
             resolveImage={resolveImage}
             onOpenLink={handleLink}
             headingIdPrefix={headingPrefix}
             onHeadings={setAllHeadings}
+            sourceOffsets={sourceOffsets}
+            annotationMarks={annotationMarks}
           />
         </div>
       </div>

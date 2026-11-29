@@ -1,10 +1,7 @@
 import { defineContract, eventStream, procedure } from '@emdash/wire/rpc';
 import { z } from 'zod';
-import type {
-  ManagementDocumentReference,
-  DocumentWrite,
-} from '@core/features/coordination/api/documents';
 import type { TaskResult } from '@core/features/coordination/api/types';
+import type { MarkdownAnnotationResult } from '@core/features/editor/api/markdown-annotation-results';
 import type { TaskPullRequestInput } from '@core/features/source-control/api/task-pull-requests';
 import { pendingAgentMessageSchema } from './pending-messages';
 
@@ -73,12 +70,15 @@ export type NavigationCommandId = (typeof NAVIGATION_COMMAND_IDS)[number];
 export type AgentControlAction =
   | ({ kind: 'create_pull_request' } & Omit<TaskPullRequestInput, 'taskId'> & { taskId?: string })
   | { kind: 'retry_pull_request'; taskId: string; requestId: string }
-  | ({ kind: 'write_management_document'; coordinatorId?: string } & DocumentWrite)
-  | { kind: 'read_management_document'; coordinatorId?: string; path: string; revision?: string }
   | { kind: 'cancel_pending_task'; taskId: string }
   | { kind: 'retry_task'; taskId: string }
   | { kind: 'take_over_task'; taskId: string; expectedOwner: string | null }
   | { kind: 'submit_task_result'; taskId?: string; requestId: string; result: TaskResult }
+  | {
+      kind: 'submit_markdown_annotation_results';
+      batchId: string;
+      results: MarkdownAnnotationResult[];
+    }
   | { kind: 'acknowledge_task_results'; eventIds: string[] }
   | {
       kind: 'review_task_result';
@@ -195,7 +195,6 @@ export type AgentControlAction =
       requestId?: string;
       projectGrants?: string[];
       dependsOn?: string[];
-      documentRefs?: ManagementDocumentReference[];
       /** Associate this code task with a manually triggered optimization run. */
       optimizationRunId?: string;
       /** The explicit code base branch; absent resolves the target project baseline. */

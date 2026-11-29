@@ -2,6 +2,31 @@ import { describe, expect, it } from 'vitest';
 import { compileWorktreePayload } from './compile-worktree-payload';
 
 describe('compileWorktreePayload', () => {
+  it('places a named coordination checkout outside repository worktree pools', () => {
+    expect(
+      compileWorktreePayload({
+        repoPath: '/repos/project',
+        worktreeRoot: '/emdash/worktrees',
+        branchName: 'emdash/manage/stable-id',
+        managementDirectory: '支付重构-stable-id',
+      })
+    ).toMatchObject({
+      worktreePath: '/emdash/main-task-workspaces/支付重构-stable-id',
+      branchName: 'emdash/manage/stable-id',
+    });
+  });
+
+  it('keeps the separate coordination folder on the Windows worktree drive', () => {
+    expect(
+      compileWorktreePayload({
+        repoPath: 'D:\\repos\\project',
+        worktreeRoot: 'D:\\emdash\\worktrees\\',
+        branchName: 'emdash/manage/stable-id',
+        managementDirectory: '支付重构-stable-id',
+      }).worktreePath
+    ).toBe('D:\\emdash\\main-task-workspaces\\支付重构-stable-id');
+  });
+
   it.each([
     {
       repoPath: '/Users/test/code/emdash',

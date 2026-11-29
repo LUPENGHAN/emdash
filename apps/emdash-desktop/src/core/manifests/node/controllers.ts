@@ -38,6 +38,7 @@ import {
   type DevPerfOperations,
 } from '@core/features/dev-perf/node/wire-controller';
 import type { EditorBufferService } from '@core/features/editor/node/editor-buffer-service';
+import { markdownAnnotationWireOperations } from '@core/features/editor/node/markdown-annotation-results';
 import { createEditorWireController } from '@core/features/editor/node/wire-controller';
 import { createFilesWireController } from '@core/features/files/node/wire-controller';
 import type { GitCredentialsService } from '@core/features/github/api/node/services/git-credentials-service';
@@ -325,8 +326,9 @@ export const desktopNodeControllers = {
       createDevPerfWireController(devPerfOperations, logger),
   },
   editor: {
-    create: ({ editorBuffer, runtimes, hosts }) =>
+    create: ({ db, editorBuffer, runtimes, hosts }) =>
       createEditorWireController({
+        annotationResults: markdownAnnotationWireOperations(db),
         editorBuffer,
         runtimes,
         isSupported: (host) => hostSupportsLsp(host, hosts),

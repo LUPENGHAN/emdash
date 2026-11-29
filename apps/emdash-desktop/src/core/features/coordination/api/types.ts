@@ -1,8 +1,8 @@
 import { defineVersionedSchema } from '@emdash/core/primitives/versioned-schema/api';
-import { pushTargetSchema, type PushTarget } from '@emdash/core/runtimes/git/api';
+import { pushTargetSchema } from '@emdash/core/runtimes/git/api';
 import { z } from 'zod';
 import type { CreateTaskParams } from '@core/primitives/tasks/api';
-import { managementDocumentSchema, type ManagementDocument } from './documents';
+import { managementDocumentSchema } from './documents';
 import {
   livePromotionSchema,
   optimizationRunSchema,
@@ -63,7 +63,6 @@ export type AssignedTask = {
   review?: { note: string; accepted: boolean; at: number };
   grantedProjectIds?: string[];
   ownershipHistory?: { from: string | null; to: string; at: number }[];
-  documents?: ManagementDocument[];
   dependsOn?: string[];
   blockedReason?: string;
   taskCreated?: boolean;
@@ -304,10 +303,6 @@ export type Coordinator = {
   tasks: Record<string, AssignedTask>;
   events: ResultEvent[];
   creationFingerprint?: string;
-  documentPushTarget?: PushTarget;
-  documentStorage?: DocumentStorage;
-  documentMigration?: DocumentMigration;
-  documentStorageHistory?: DocumentStorage[];
   purpose: string;
   lifecycle: WorkspaceLifecycle;
   workItems: Record<string, WorkspaceWorkItem>;
@@ -333,22 +328,6 @@ export function getLegacyWorkspaceTaskId(record: Coordinator): string | undefine
 export function getLegacyWorkspaceConversationId(record: Coordinator): string | undefined {
   return record.legacyRuntime?.conversationId;
 }
-export type DocumentStorage = {
-  projectId: string;
-  taskId: string;
-  params: CreateTaskParams;
-  state: 'preparing' | 'ready';
-};
-export type DocumentMigration = {
-  id: string;
-  fingerprint: string;
-  source: DocumentStorage;
-  target: DocumentStorage;
-  files: ManagementDocument[];
-  copied: { path: string; revision: string }[];
-  phase: 'prepared' | 'copying' | 'verified' | 'complete' | 'cancelled';
-  error?: string;
-};
 export type CoordinationEvent = { coordinatorId: string; projectId: string; taskId?: string };
 export type TakeoverPreview = {
   taskId: string;

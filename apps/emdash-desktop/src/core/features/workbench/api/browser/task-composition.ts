@@ -243,8 +243,16 @@ export class TaskComposition {
     );
   }
 
+  get isCoordinationTask(): boolean {
+    return this._taskStore.data.type === 'coordination';
+  }
+
   get sidebarTab(): SidebarTab {
-    return this.chrome.state.sidebarTab;
+    const tab = this.chrome.state.sidebarTab;
+    // The document workspace has no code changes; ordinary tasks have no overview.
+    if (this.isCoordinationTask && tab === 'changes') return 'files';
+    if (!this.isCoordinationTask && tab === 'overview') return 'files';
+    return tab;
   }
 
   get isSidebarCollapsed(): boolean {
@@ -264,6 +272,7 @@ export class TaskComposition {
       !!this._workspace?.get(gitCheckoutStoreToken).hasData &&
       !this.isSidebarCollapsed &&
       this.sidebarTab === 'changes' &&
+      !this.isCoordinationTask &&
       !project.get(workspaceChromeStoreToken).state.zen.active &&
       this.diffView?.changesView.expandedSections.pullRequests === true
     );

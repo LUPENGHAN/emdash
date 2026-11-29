@@ -11,24 +11,42 @@ export async function sendToConversation(
   conversation: Conversation,
   text: string
 ): Promise<void> {
+  const client = await getConversationsClient();
   if (conversation.type === 'acp') {
-    const result = await (
-      await getConversationsClient()
-    ).acp.sendPrompt(
-      {
-        conversationId: conversation.id,
-        promptId: crypto.randomUUID(),
-        prompt: { text },
-        placement: 'auto',
-      },
-      { timeoutMs: 0 }
-    );
-    if (!result.success) throw new Error('The chat did not accept the message');
+    const send = () =>
+      client.acp.sendPrompt(
+        {
+          conversationId: conversation.id,
+          promptId: crypto.randomUUID(),
+          prompt: { text },
+          placement: 'auto',
+        },
+        { timeoutMs: 0 }
+      );
+    const first = await send();
+    if (first.success) return;
+    if (errorType(first.error) !== 'session_not_found') {
+      throw new Error('The chat did not accept the message');
+    }
+    await manager.hydrateConversation(conversation.id);
+    const second = await send();
+    if (!second.success) throw new Error('The chat did not accept the message');
     return;
   }
-  const session = manager.sessions.get(conversation.id);
-  if (!session) throw new Error('That terminal conversation is not running');
-  await session.connect();
-  if (!session.pty) throw new Error('That terminal conversation is not running');
-  session.pty.sendInput(`${text}\r`);
+
+  const send = () => client.tui.sendInput({ conversationId: conversation.id, data: `${text}\r` });
+  const first = await send();
+  if (first.success) return;
+  if (errorType(first.error) !== 'not-found') {
+    throw new Error('The terminal did not accept the message');
+  }
+  await manager.hydrateConversation(conversation.id);
+  const second = await send();
+  if (!second.success) throw new Error('The terminal did not accept the message');
+}
+
+function errorType(error: unknown): string | null {
+  return error && typeof error === 'object' && 'type' in error && typeof error.type === 'string'
+    ? error.type
+    : null;
 }

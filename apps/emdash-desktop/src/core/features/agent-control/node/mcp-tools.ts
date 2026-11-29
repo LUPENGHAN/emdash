@@ -1,11 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import {
-  documentPathSchema,
-  documentRevisionSchema,
-  documentWriteSchema,
-} from '@core/features/coordination/api/documents';
 import { taskResultSchema } from '@core/features/coordination/api/types';
+import {
+  markdownAnnotationBatchSize,
+  markdownAnnotationResult,
+} from '@core/features/editor/api/markdown-annotation-results';
 import { formatMemoryList, formatMemoryRecord } from '@core/features/memory/api/format';
 import {
   MEMORY_DETAIL_MAX,
@@ -618,19 +617,6 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
           .uuid()
           .optional()
           .describe('Optimization run this code task implements, when applicable'),
-        document_refs: z
-          .array(
-            z.object({
-              coordinator_id: z.string().min(1).optional(),
-              path: documentPathSchema,
-              revision: documentRevisionSchema.optional(),
-            })
-          )
-          .max(16)
-          .optional()
-          .describe(
-            'Freeze selected workspace documents as task context; omit coordinator_id for your responsible main task workspace. Uncommitted disk versions must still match at dispatch.'
-          ),
         base_branch: z
           .string()
           .optional()
@@ -672,7 +658,6 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
       project_id,
       project_grants,
       depends_on,
-      document_refs,
       request_id,
       optimization_run_id,
       base_branch,
@@ -691,13 +676,6 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
         ...(project_id && { projectId: project_id }),
         ...(project_grants && { projectGrants: project_grants }),
         ...(depends_on && { dependsOn: depends_on }),
-        ...(document_refs && {
-          documentRefs: document_refs.map(({ coordinator_id, path, revision }) => ({
-            coordinatorId: coordinator_id,
-            path,
-            revision,
-          })),
-        }),
         ...(request_id && { requestId: request_id }),
         ...(optimization_run_id && { optimizationRunId: optimization_run_id }),
         ...(base_branch && { baseBranch: base_branch }),
@@ -709,43 +687,6 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
         ...(effort !== undefined && { effort }),
         ...(permission_mode && { permissionMode: permission_mode }),
       })
-  );
-
-  server.registerTool(
-    'write_management_document',
-    {
-      description:
-        'Main task workspace member: create or update a workspace text document in its configured storage, including a different repository or host. Paths are relative to workspace document storage. To update, read first and pass its returned disk version as expected_revision. Omit expected_revision only for a new file. This does not commit or push documents. Workers cannot write shared workspace documents.',
-      inputSchema: {
-        coordinator_id: z.string().min(1).optional(),
-        path: documentWriteSchema.shape.path,
-        content: documentWriteSchema.shape.content,
-        expected_revision: documentWriteSchema.shape.expectedRevision,
-      },
-    },
-    ({ coordinator_id, path, content, expected_revision }) =>
-      dispatch({
-        kind: 'write_management_document',
-        coordinatorId: coordinator_id,
-        path,
-        content,
-        expectedRevision: expected_revision,
-      })
-  );
-
-  server.registerTool(
-    'read_management_document',
-    {
-      description:
-        'Read an authorized main task workspace document as text with its version. Paths are relative to its workspace document storage. Omit coordinator_id for your responsible main task workspace. Workers can read only explicitly attached snapshots or documents permitted by their project grants. Attached snapshots remain readable after edits. Other disk versions are valid only while the saved content is unchanged; use a full commit ID for historical content.',
-      inputSchema: {
-        coordinator_id: z.string().min(1).optional(),
-        path: documentPathSchema,
-        revision: documentRevisionSchema.optional(),
-      },
-    },
-    ({ coordinator_id, path, revision }) =>
-      dispatch({ kind: 'read_management_document', coordinatorId: coordinator_id, path, revision })
   );
 
   server.registerTool(
@@ -839,6 +780,19 @@ export function registerAgentControlTools(server: McpServer, ctx: AgentControlTo
     ({ task_id }) => dispatch({ kind: 'cancel_pending_task', taskId: task_id })
   );
 
+  server.registerTool(
+    'submit_markdown_annotation_results',
+    {
+      description:
+        'Submit one review result per Markdown annotation in a batch sent to this conversation. Propose exact replacement text or null for an answer without an edit. An empty string proposes deleting the selection. Each result may include related_edits for other places in the same document that need to follow the change: path, exact quote, optional 48-character context, summary and replacement. This never writes a file.',
+      inputSchema: {
+        batch_id: z.uuid(),
+        results: z.array(markdownAnnotationResult).min(1).max(markdownAnnotationBatchSize),
+      },
+    },
+    ({ batch_id, results }) =>
+      dispatch({ kind: 'submit_markdown_annotation_results', batchId: batch_id, results })
+  );
   server.registerTool(
     'submit_task_result',
     {

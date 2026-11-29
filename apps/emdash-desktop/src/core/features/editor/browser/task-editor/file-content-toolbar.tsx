@@ -1,8 +1,13 @@
 import { Button, ToggleGroup } from '@emdash/ui/react/primitives';
-import { ImagePlus } from 'lucide-react';
+import { Eye, ImagePlus, MessageSquarePlus, Palette } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useRef, type ChangeEvent } from 'react';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
+import {
+  MARKDOWN_PREVIEW_THEMES,
+  setMarkdownPreviewTheme,
+  useMarkdownPreviewTheme,
+} from '@core/features/editor/browser/renderers/markdown-preview-theme';
 import { useWorkspace } from '@core/features/workbench/api/browser/task-composition-context';
 import { relativeToWorkspace } from '@core/features/workspaces/api/browser/workspace-path';
 
@@ -11,6 +16,11 @@ interface FileContentToolbarProps {
   canToggle: boolean;
   importingImages: boolean;
   onImportImages: (files: readonly File[]) => void;
+  annotationCount?: number;
+  annotationsOpen?: boolean;
+  onToggleAnnotations?: () => void;
+  reviewCount?: number;
+  onOpenReview?: () => void;
 }
 
 /** Top bar shown on every file tab: file path on the left, Raw/Preview tabs on the right. */
@@ -19,8 +29,14 @@ export const FileContentToolbar = observer(function FileContentToolbar({
   canToggle,
   importingImages,
   onImportImages,
+  annotationCount,
+  annotationsOpen,
+  onToggleAnnotations,
+  reviewCount,
+  onOpenReview,
 }: FileContentToolbarProps) {
   const workspace = useWorkspace();
+  const markdownTheme = useMarkdownPreviewTheme();
   const inputRef = useRef<HTMLInputElement>(null);
   const displayPath = tab.inWorkspace
     ? relativeToWorkspace(workspace.path, tab.path)
@@ -41,6 +57,46 @@ export const FileContentToolbar = observer(function FileContentToolbar({
         {displayPath}
       </span>
       <div className="flex shrink-0 items-center gap-1">
+        {tab.fileKind === 'markdown' && tab.viewMode === 'preview' ? (
+          <label className="flex items-center gap-1 text-xs text-foreground-muted">
+            <Palette className="size-3.5" aria-hidden="true" />
+            <span className="sr-only">Markdown 主题</span>
+            <select
+              aria-label="Markdown 主题"
+              className="rounded border border-border bg-background px-1.5 py-1 text-xs text-foreground"
+              value={markdownTheme}
+              onChange={(event) =>
+                setMarkdownPreviewTheme(
+                  event.target.value as (typeof MARKDOWN_PREVIEW_THEMES)[number]['id']
+                )
+              }
+            >
+              {MARKDOWN_PREVIEW_THEMES.map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {reviewCount !== undefined && reviewCount > 0 && onOpenReview ? (
+          <Button size="sm" variant="ghost" title="审阅 Agent 建议" onClick={onOpenReview}>
+            <Eye className="size-3.5" />
+            审阅 {reviewCount}
+          </Button>
+        ) : null}
+        {annotationCount !== undefined && onToggleAnnotations ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={annotationsOpen}
+            title="Markdown 标注"
+            onClick={onToggleAnnotations}
+          >
+            <MessageSquarePlus className="size-3.5" />
+            标注{annotationCount > 0 ? ` ${annotationCount}` : ''}
+          </Button>
+        ) : null}
         {tab.fileKind === 'markdown' && !tab.readOnly ? (
           <>
             <input

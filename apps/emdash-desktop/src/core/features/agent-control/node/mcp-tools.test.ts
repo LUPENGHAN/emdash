@@ -105,20 +105,6 @@ it('carries explicit PR source and target choices and retries only the saved req
   expect(Object.keys(retry.config.inputSchema ?? {})).toEqual(['task_id', 'request_id']);
 });
 
-it('carries a management document write and its expected disk version to the backend', async () => {
-  const registered = registeredTools();
-  const tool = registered.tool('write_management_document');
-  if (!tool) throw new Error('Missing management document write tool');
-  await tool.handler({ path: 'plan.md', content: 'updated', expected_revision: 'disk:etag' });
-  expect(registered.dispatch).toHaveBeenCalledWith({
-    kind: 'write_management_document',
-    coordinatorId: undefined,
-    path: 'plan.md',
-    content: 'updated',
-    expectedRevision: 'disk:etag',
-  });
-});
-
 it('carries explicit supplier, model and effort through task and conversation tools', async () => {
   const registered = registeredTools();
   const task = registered.tool('create_task')!;
@@ -849,36 +835,5 @@ describe('memory tools', () => {
     const globalList = await tool('list_global_memory')?.handler({});
     expect(JSON.stringify(projectList)).toContain('No decisions.');
     expect(JSON.stringify(globalList)).toContain('imperative');
-  });
-});
-
-it('validates management document paths and passes versioned reads to the background', async () => {
-  const { tool, dispatch } = registeredTools();
-  const read = tool('read_management_document')!;
-  const schema = z.object(read.config.inputSchema as Record<string, z.ZodType>);
-  expect(schema.safeParse({ path: '../secret' }).success).toBe(false);
-  expect(schema.safeParse({ path: '.git/config' }).success).toBe(false);
-  expect(schema.safeParse({ path: 'plan.md', revision: 'main' }).success).toBe(false);
-  await read.handler(
-    schema.parse({ coordinator_id: 'project:p1', path: 'plan.md', revision: 'disk:etag' })
-  );
-  expect(dispatch).toHaveBeenLastCalledWith({
-    kind: 'read_management_document',
-    coordinatorId: 'project:p1',
-    path: 'plan.md',
-    revision: 'disk:etag',
-  });
-});
-
-it('carries selected management document references and their versions through delegation', async () => {
-  const { tool, dispatch } = registeredTools();
-  await tool('create_task')!.handler({
-    name: 'With context',
-    document_refs: [{ coordinator_id: 'source', path: 'plan.md', revision: 'disk:1' }],
-  });
-  expect(dispatch).toHaveBeenLastCalledWith({
-    kind: 'create_task',
-    name: 'With context',
-    documentRefs: [{ coordinatorId: 'source', path: 'plan.md', revision: 'disk:1' }],
   });
 });

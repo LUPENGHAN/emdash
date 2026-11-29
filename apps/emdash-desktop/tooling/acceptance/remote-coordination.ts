@@ -4,12 +4,7 @@ import { gitContract, localBranchRefSchema } from '@emdash/core/runtimes/git/api
 import type { HostRuntimesClient } from '@emdash/core/services/runtime-broker/api';
 import { createLiveJobReplicaCache } from '@emdash/wire/live';
 import { expect, vi } from 'vitest';
-import type { Coordinator } from '@core/features/coordination/api/types';
-import { CoordinatorDocuments } from '@core/features/coordination/node/coordinator-documents';
-import {
-  hostFileRefFromNativePath,
-  hostPathFromNative,
-} from '@core/primitives/desktop-runtime/api';
+import { hostPathFromNative } from '@core/primitives/desktop-runtime/api';
 
 type Proxy = {
   exec(command: Command): Promise<{ stdout: string; stderr: string; exitCode: number }>;
@@ -22,7 +17,7 @@ export async function verifyRemoteCoordination(input: {
   connectionId: string;
   version: string;
 }) {
-  const { runtime, proxy, connectionId } = input;
+  const { runtime, proxy } = input;
   const checks: string[] = [];
   const exec = async (command: string, args: string[], cwd?: string) => {
     const result = await proxy.exec({ command, args, cwd });
@@ -82,71 +77,7 @@ export async function verifyRemoteCoordination(input: {
     await runtime.files.fs.exists({ path: hostPathFromNative(`${docsPath}/README.md`) })
   ).toMatchObject({ success: true, data: { exists: false } });
   checks.push('Packaged remote Host created independent management history without code files');
-
-  const record: Coordinator = {
-    version: '14',
-    id: id('main'),
-    kind: 'project',
-    name: 'Remote acceptance',
-    projectId: id('project'),
-    projectIds: [id('project')],
-    taskId: id('documents'),
-    conversationId: id('conversation'),
-    primary: {},
-    delegationDefaults: {},
-    conversations: {},
-    agentRuns: {},
-    autoResumeResults: false,
-    tasks: {},
-    events: [],
-    purpose: '',
-    lifecycle: { kind: 'finite', state: 'active' },
-    workItems: {},
-    checkpoints: [],
-    optimizationRuns: {},
-    optimizationSuggestions: {},
-    livePromotions: {},
-    createdAt: 0,
-    updatedAt: 0,
-    params: {
-      id: id('documents'),
-      projectId: id('project'),
-      taskConfig: { version: '1', name: 'Remote main' },
-      workspaceConfig: {
-        version: '2',
-        git: { kind: 'management', branchName: management.branch },
-        workspace: { kind: 'new-worktree' },
-      },
-    },
-  };
-  const documents = new CoordinatorDocuments(async () => ({
-    workspaceId: id('documents'),
-    root: hostFileRefFromNativePath(docsPath, connectionId),
-    runtime,
-  }));
-  const first = await documents.write(record, {
-    path: 'plan.md',
-    content: 'Frozen remote input\n',
-  });
-  await expect(
-    documents.write(record, { path: 'plan.md', content: 'Missing disk version' })
-  ).rejects.toThrow('disk version');
-  const described = await documents.describe(record);
-  const committed = await documents.commit(record, {
-    paths: ['plan.md'],
-    message: 'Save remote management plan',
-    expectedRevision: described.revision,
-  });
-  await documents.write(record, {
-    path: 'plan.md',
-    content: 'New remote draft\n',
-    expectedRevision: first.revision,
-  });
-  expect((await documents.read(record, 'plan.md', committed.hash)).content).toBe(
-    'Frozen remote input\n'
-  );
-  expect((await documents.read(record, 'plan.md')).content).toBe('New remote draft\n');
-  checks.push('Document service used remote files and Git, preserved frozen content after editing');
+  const managementHead = await git(docsPath, 'rev-parse', 'HEAD');
 
   expect(
     await registry.createWorktree({
@@ -217,7 +148,7 @@ export async function verifyRemoteCoordination(input: {
     await jobs.dispose();
   }
   expect(await git(workerPath, 'rev-parse', 'HEAD')).toBe(baseline);
-  expect(await git(docsPath, 'rev-parse', 'HEAD')).toBe(committed.hash);
+  expect(await git(docsPath, 'rev-parse', 'HEAD')).toBe(managementHead);
   checks.push(
     'Remote baseline safely fast-forwarded while worker and management branches stayed pinned'
   );
@@ -268,13 +199,7 @@ export async function verifyRemoteCoordination(input: {
         creation: { baseRef: baseline },
       });
       expect(rows[id('check')]).toBeUndefined();
-      expect((await documents.read(record, 'plan.md')).content).toBe('New remote draft\n');
-      expect((await documents.read(record, 'plan.md', committed.hash)).content).toBe(
-        'Frozen remote input\n'
-      );
-      checks.push(
-        'Actual SSH disconnect and reconnect preserved remote records and document contents'
-      );
+      checks.push('Actual SSH disconnect and reconnect preserved remote records');
       const evidence = process.env['EMDASH_TEST_REMOTE_COORDINATION_EVIDENCE'];
       if (evidence)
         await writeFile(
@@ -287,7 +212,6 @@ export async function verifyRemoteCoordination(input: {
               checks,
               baseline,
               target,
-              documentCommit: committed.hash,
             },
             null,
             2

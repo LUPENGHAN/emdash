@@ -54,6 +54,7 @@ describe('protected workspace AGENTS.md', () => {
 
     const first = await files.prepare(record);
     record.workspaceAgentFile = first.metadata;
+    expect(first.metadata.relativePath).toContain('支付重构-');
     expect(first.metadata).toMatchObject({
       logicalName: 'AGENTS.md',
       protected: true,
@@ -71,6 +72,7 @@ describe('protected workspace AGENTS.md', () => {
     record.name = '支付重构第二阶段';
     const changed = await files.prepare(record);
     record.workspaceAgentFile = changed.metadata;
+    expect(changed.absolutePath).toBe(first.absolutePath);
     expect(changed.metadata.fileRevision).toBe(2);
     expect(changed.content).toContain('支付重构第二阶段');
     expect(changed.metadata.contentDigest).not.toBe(first.metadata.contentDigest);

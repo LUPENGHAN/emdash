@@ -1,7 +1,11 @@
 import { resourceUriSchema } from '@emdash/core/primitives/path/api';
-import { defineContract, procedure } from '@emdash/wire/rpc';
+import { defineContract, eventStream, procedure } from '@emdash/wire/rpc';
 import { z } from 'zod';
 import { editorLspContract } from './lsp-contract';
+import {
+  markdownAnnotationBatch,
+  markdownAnnotationBatchInput,
+} from './markdown-annotation-results';
 
 const editorBufferKeySchema = z.object({ uri: resourceUriSchema });
 
@@ -11,6 +15,18 @@ export const editorDomain = 'editor' as const;
 // mutations remain in the files domain.
 export const editorContract = defineContract({
   lsp: editorLspContract,
+  registerMarkdownAnnotationBatch: procedure({
+    input: markdownAnnotationBatchInput,
+    output: z.void(),
+  }),
+  readMarkdownAnnotationBatch: procedure({
+    input: markdownAnnotationBatchInput.pick({ taskId: true, batchId: true }),
+    output: markdownAnnotationBatch.nullable(),
+  }),
+  markdownAnnotationEvents: eventStream({
+    key: z.string(),
+    event: z.object({ batchId: z.uuid() }),
+  }),
   saveBuffer: procedure({
     // `baseHash` is the disk text the draft was edited from, so recovery can
     // tell a stale row (disk moved on) from one that still applies cleanly.

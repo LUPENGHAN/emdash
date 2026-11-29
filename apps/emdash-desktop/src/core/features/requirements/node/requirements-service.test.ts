@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ProjectRequirements, RequirementsEvent } from '../api/types';
-import { REQUIREMENTS_PER_PROJECT_MAX } from '../api/types';
+import { GLOBAL_TODO_LIST, REQUIREMENTS_PER_PROJECT_MAX } from '../api/types';
 import { RequirementsService, type RequirementsStore } from './requirements-service';
+import { createRequirementsWireController } from './wire-controller';
 
 function setup(initial: Record<string, unknown> = {}) {
   const data = new Map<string, unknown>(Object.entries(initial));
@@ -35,6 +36,42 @@ const agent = {
 } as const;
 
 describe('RequirementsService', () => {
+  it('keeps application Todos separate when a project is deleted', async () => {
+    const { service } = setup();
+    const global = await service.add(GLOBAL_TODO_LIST, { title: 'Shared follow-up' }, user);
+    await service.add('project', { title: 'Project only' }, user);
+    await service.removeProject('project');
+    expect(await service.list('project')).toEqual([]);
+    expect(await service.list(GLOBAL_TODO_LIST)).toEqual([global]);
+  });
+
+  it('reopens and edits an application Todo through Wire without mixing project scope', async () => {
+    const { service } = setup();
+    const firstWorkspace = createRequirementsWireController(service);
+    const secondWorkspace = createRequirementsWireController(service);
+    const todo = (await firstWorkspace.call('add', {
+      scope: 'global',
+      title: 'Shared follow-up',
+    })) as { id: string };
+    await firstWorkspace.call('add', { projectId: 'project', title: 'Project only' });
+    await secondWorkspace.call('update', {
+      scope: 'global',
+      id: todo.id,
+      title: 'Edited',
+      status: 'done',
+    });
+    expect(await firstWorkspace.call('list', { scope: 'global' })).toMatchObject([
+      { id: todo.id, title: 'Edited', status: 'done' },
+    ]);
+    expect(await secondWorkspace.call('list', { projectId: 'project' })).toMatchObject([
+      { title: 'Project only' },
+    ]);
+    await firstWorkspace.call('update', { scope: 'global', id: todo.id, status: 'open' });
+    expect(await secondWorkspace.call('list', { scope: 'global' })).toMatchObject([
+      { id: todo.id, status: 'open' },
+    ]);
+  });
+
   it('lists open ones first, each newest first', async () => {
     const { service } = setup();
     await service.add('p', { title: 'one' }, user);

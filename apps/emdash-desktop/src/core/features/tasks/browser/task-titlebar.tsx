@@ -16,6 +16,7 @@ import {
   FileDiff,
   FolderOpen,
   GitBranch,
+  LayoutDashboard,
   Pin,
   RefreshCcw,
   Terminal,
@@ -131,19 +132,17 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
     isPushing,
   } = useGitActions(projectId, taskId);
 
+  const projectContext = asAvailableProject(getProjectStore(projectId));
+  const isRemoteProject = projectContext?.project.type === 'ssh';
+  const isCoordinationTask = taskPayload?.type === 'coordination';
   const linesAdded = gitCheckout.totalLinesAdded;
   const linesDeleted = gitCheckout.totalLinesDeleted;
-  const hasDiffStats = linesAdded > 0 || linesDeleted > 0;
-
-  const projectContext = asAvailableProject(getProjectStore(projectId));
+  const hasDiffStats = !isCoordinationTask && (linesAdded > 0 || linesDeleted > 0);
 
   const projectName = projectDisplayName(getProjectStore(projectId));
   const { navigate } = useNavigate();
 
   if (!taskStore || !taskPayload) return null;
-
-  const isRemoteProject = projectContext?.project.type === 'ssh';
-  const isCoordinationTask = taskPayload.type === 'coordination';
   return (
     <Titlebar
       leftSlot={
@@ -151,17 +150,13 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
           {/* Phones show just the task; the project list is one tap away. */}
           {compact ? null : (
             <>
-              {isCoordinationTask ? (
-                <span className="text-sm text-foreground-passive">主任务工作区</span>
-              ) : (
-                <button
-                  type="button"
-                  className="text-sm text-foreground-passive hover:text-foreground"
-                  onClick={() => navigate(projectViewDef({ projectId }))}
-                >
-                  {projectName}
-                </button>
-              )}
+              <button
+                type="button"
+                className="text-sm text-foreground-passive hover:text-foreground"
+                onClick={() => navigate(projectViewDef({ projectId }))}
+              >
+                {projectName}
+              </button>
               <span className="text-sm text-foreground-passive">/</span>
             </>
           )}
@@ -185,113 +180,115 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
                 <MicroLabel className="flex items-center text-foreground-passive">Task</MicroLabel>
                 <span className="text-sm tracking-tight">{taskDisplayName(taskStore)}</span>
               </div>
-              <div className="flex flex-col gap-1 rounded-md border border-border p-2">
-                <span className="flex items-center gap-1 text-foreground-muted">
-                  <GitBranch className="size-3.5" />
-                  <span>{gitCheckout.branchName}</span>
-                </span>
-                <div className="flex w-full items-center gap-1">
-                  {isPublished ? (
-                    <>
+              {!isCoordinationTask && (
+                <div className="flex flex-col gap-1 rounded-md border border-border p-2">
+                  <span className="flex items-center gap-1 text-foreground-muted">
+                    <GitBranch className="size-3.5" />
+                    <span>{gitCheckout.branchName}</span>
+                  </span>
+                  <div className="flex w-full items-center gap-1">
+                    {isPublished ? (
+                      <>
+                        <Tooltip.Root>
+                          <Tooltip.Trigger className="flex-1">
+                            <Button
+                              className="w-full"
+                              variant="secondary"
+                              size="xs"
+                              disabled={isFetching}
+                              onClick={() => fetch()}
+                            >
+                              <RefreshCcw className="size-3" />
+                              {isFetching ? 'Fetching...' : 'Fetch'}
+                            </Button>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>
+                            {isFetching ? 'Fetching...' : 'Fetch changes'}
+                          </Tooltip.Content>
+                        </Tooltip.Root>
+                        <Tooltip.Root>
+                          <Tooltip.Trigger className="flex-1">
+                            <Button
+                              className="w-full"
+                              variant="secondary"
+                              disabled={isPulling || behindCount === 0}
+                              size="xs"
+                              onClick={() => pull()}
+                            >
+                              <ArrowDown className="size-3" />
+                              {isPulling ? (
+                                'Pulling...'
+                              ) : (
+                                <span className="flex items-center gap-1">
+                                  Pull
+                                  <Badge>{behindCount}</Badge>
+                                </span>
+                              )}
+                            </Button>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>
+                            {isPulling
+                              ? 'Pulling...'
+                              : behindCount === 0
+                                ? 'Nothing to pull'
+                                : 'Pull changes'}
+                          </Tooltip.Content>
+                        </Tooltip.Root>
+                        <Tooltip.Root>
+                          <Tooltip.Trigger className="flex-1">
+                            <Button
+                              className="w-full"
+                              variant="secondary"
+                              disabled={isPushing || aheadCount === 0}
+                              size="xs"
+                              onClick={() => push()}
+                            >
+                              <ArrowUp className="size-3" />
+                              {isPushing ? (
+                                'Pushing...'
+                              ) : (
+                                <span className="flex items-center gap-1">
+                                  Push
+                                  <Badge>{aheadCount}</Badge>
+                                </span>
+                              )}
+                            </Button>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>
+                            {isPushing
+                              ? 'Pushing...'
+                              : aheadCount === 0
+                                ? 'Nothing to push'
+                                : 'Push changes'}
+                          </Tooltip.Content>
+                        </Tooltip.Root>
+                      </>
+                    ) : (
                       <Tooltip.Root>
                         <Tooltip.Trigger className="flex-1">
                           <Button
                             className="w-full"
                             variant="secondary"
+                            disabled={isPublishing || gitCheckout.headKind !== 'branch'}
                             size="xs"
-                            disabled={isFetching}
-                            onClick={() => fetch()}
-                          >
-                            <RefreshCcw className="size-3" />
-                            {isFetching ? 'Fetching...' : 'Fetch'}
-                          </Button>
-                        </Tooltip.Trigger>
-                        <Tooltip.Content>
-                          {isFetching ? 'Fetching...' : 'Fetch changes'}
-                        </Tooltip.Content>
-                      </Tooltip.Root>
-                      <Tooltip.Root>
-                        <Tooltip.Trigger className="flex-1">
-                          <Button
-                            className="w-full"
-                            variant="secondary"
-                            disabled={isPulling || behindCount === 0}
-                            size="xs"
-                            onClick={() => pull()}
-                          >
-                            <ArrowDown className="size-3" />
-                            {isPulling ? (
-                              'Pulling...'
-                            ) : (
-                              <span className="flex items-center gap-1">
-                                Pull
-                                <Badge>{behindCount}</Badge>
-                              </span>
-                            )}
-                          </Button>
-                        </Tooltip.Trigger>
-                        <Tooltip.Content>
-                          {isPulling
-                            ? 'Pulling...'
-                            : behindCount === 0
-                              ? 'Nothing to pull'
-                              : 'Pull changes'}
-                        </Tooltip.Content>
-                      </Tooltip.Root>
-                      <Tooltip.Root>
-                        <Tooltip.Trigger className="flex-1">
-                          <Button
-                            className="w-full"
-                            variant="secondary"
-                            disabled={isPushing || aheadCount === 0}
-                            size="xs"
-                            onClick={() => push()}
+                            onClick={() => publish()}
                           >
                             <ArrowUp className="size-3" />
-                            {isPushing ? (
-                              'Pushing...'
-                            ) : (
-                              <span className="flex items-center gap-1">
-                                Push
-                                <Badge>{aheadCount}</Badge>
-                              </span>
-                            )}
+                            {isPublishing ? 'Publishing...' : 'Publish'}
                           </Button>
                         </Tooltip.Trigger>
                         <Tooltip.Content>
-                          {isPushing
-                            ? 'Pushing...'
-                            : aheadCount === 0
-                              ? 'Nothing to push'
-                              : 'Push changes'}
+                          {isPublishing
+                            ? 'Publishing...'
+                            : gitCheckout.headKind === 'unborn'
+                              ? 'Create an initial commit first'
+                              : 'Publish branch'}
                         </Tooltip.Content>
                       </Tooltip.Root>
-                    </>
-                  ) : (
-                    <Tooltip.Root>
-                      <Tooltip.Trigger className="flex-1">
-                        <Button
-                          className="w-full"
-                          variant="secondary"
-                          disabled={isPublishing || gitCheckout.headKind !== 'branch'}
-                          size="xs"
-                          onClick={() => publish()}
-                        >
-                          <ArrowUp className="size-3" />
-                          {isPublishing ? 'Publishing...' : 'Publish'}
-                        </Button>
-                      </Tooltip.Trigger>
-                      <Tooltip.Content>
-                        {isPublishing
-                          ? 'Publishing...'
-                          : gitCheckout.headKind === 'unborn'
-                            ? 'Create an initial commit first'
-                            : 'Publish branch'}
-                      </Tooltip.Content>
-                    </Tooltip.Root>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
               <IssueSelector
                 value={taskPayload.linkedIssue ?? null}
                 onValueChange={(issue) => {
@@ -305,9 +302,6 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
             </Popover.Content>
           </Popover.Root>
           {taskPayload.linkedIssue ? <LinkedIssueBadge issue={taskPayload.linkedIssue} /> : null}
-          {isCoordinationTask ? (
-            <span className="ml-1 flex items-center" data-coordinator-view-switcher-slot />
-          ) : null}
           {taskPayload.type === 'task' && (
             <button
               className={cn(
@@ -373,40 +367,42 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
             }}
             className="bg-transparent"
           >
-            <Tooltip.Root>
-              <Tooltip.Trigger
-                render={
-                  <ToggleGroup.Item
-                    value="changes"
-                    size="sm"
-                    aria-label="Changes"
-                    className={cn('w-auto! min-w-7! gap-0', hasDiffStats && 'w-full px-2!')}
-                  >
-                    <FileDiff className="size-3.5" />
-                    <span
-                      className={cn(
-                        'overflow-hidden transition-[max-width,padding-left] duration-500 ease-in-out flex items-center tabular-nums text-xs leading-none gap-1',
-                        hasDiffStats ? 'max-w-20 pl-1' : 'max-w-0 pl-0'
-                      )}
+            {!isCoordinationTask && (
+              <Tooltip.Root>
+                <Tooltip.Trigger
+                  render={
+                    <ToggleGroup.Item
+                      value="changes"
+                      size="sm"
+                      aria-label="Changes"
+                      className={cn('w-auto! min-w-7! gap-0', hasDiffStats && 'w-full px-2!')}
                     >
-                      {linesAdded > 0 && (
-                        <span className="text-foreground-diff-added">
-                          +{formatDiffLineCount(linesAdded)}
-                        </span>
-                      )}
-                      {linesDeleted > 0 && (
-                        <span className="text-foreground-diff-deleted">
-                          -{formatDiffLineCount(linesDeleted)}
-                        </span>
-                      )}
-                    </span>
-                  </ToggleGroup.Item>
-                }
-              />
-              <Tooltip.Content>
-                Changes <BoundShortcut command="task.sidebarChanges" variant="keycaps" />
-              </Tooltip.Content>
-            </Tooltip.Root>
+                      <FileDiff className="size-3.5" />
+                      <span
+                        className={cn(
+                          'overflow-hidden transition-[max-width,padding-left] duration-500 ease-in-out flex items-center tabular-nums text-xs leading-none gap-1',
+                          hasDiffStats ? 'max-w-20 pl-1' : 'max-w-0 pl-0'
+                        )}
+                      >
+                        {linesAdded > 0 && (
+                          <span className="text-foreground-diff-added">
+                            +{formatDiffLineCount(linesAdded)}
+                          </span>
+                        )}
+                        {linesDeleted > 0 && (
+                          <span className="text-foreground-diff-deleted">
+                            -{formatDiffLineCount(linesDeleted)}
+                          </span>
+                        )}
+                      </span>
+                    </ToggleGroup.Item>
+                  }
+                />
+                <Tooltip.Content>
+                  Changes <BoundShortcut command="task.sidebarChanges" variant="keycaps" />
+                </Tooltip.Content>
+              </Tooltip.Root>
+            )}
             <Tooltip.Root>
               <Tooltip.Trigger
                 render={
@@ -432,6 +428,18 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
                 <BoundShortcut command="task.sidebarConversations" variant="keycaps" />
               </Tooltip.Content>
             </Tooltip.Root>
+            {isCoordinationTask && (
+              <Tooltip.Root>
+                <Tooltip.Trigger
+                  render={
+                    <ToggleGroup.Item size="sm" icon value="overview" aria-label="Overview">
+                      <LayoutDashboard className="size-3.5" />
+                    </ToggleGroup.Item>
+                  }
+                />
+                <Tooltip.Content>概览</Tooltip.Content>
+              </Tooltip.Root>
+            )}
           </ToggleGroup.Root>
         </div>
       }

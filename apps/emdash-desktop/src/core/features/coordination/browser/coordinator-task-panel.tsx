@@ -9,26 +9,23 @@ import {
   toast,
 } from '@emdash/ui/react/primitives';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileLock2, FileText, LayoutDashboard, MessageSquare, RefreshCw } from 'lucide-react';
+import { FileLock2, RefreshCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { getConversationsForTask } from '@core/features/conversations/api/browser/conversation-selectors';
 import { sendToConversation } from '@core/features/conversations/api/browser/send-to-conversation';
-import { openFileInTaskEditor } from '@core/features/editor/api/browser/open-file-in-file-editor';
 import { getMemoryClient } from '@core/features/memory/api/browser/client';
 import {
   getProjectStore,
   getProjectManagerStore,
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import { getRequirementsClient } from '@core/features/requirements/api/browser/client';
+import { GlobalTodoPanel } from '@core/features/requirements/contributions/browser/global-todo-panel';
 import { TaskPullRequestStatus } from '@core/features/source-control/contributions/browser/task-pull-requests';
 import { getTaskStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { getUpdateStore } from '@core/features/updates/contributions/app-stores';
-import { isPopoutWindow } from '@core/features/workbench/api/browser/popout-mode';
-import { useTaskComposition } from '@core/features/workbench/api/browser/task-composition-context';
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 import { getCoordinationClient } from '../api/browser/client';
@@ -42,7 +39,6 @@ import type {
   WorkspaceProjectImport,
 } from '../api/types';
 import { getLegacyWorkspaceConversationId, getLegacyWorkspaceTaskId } from '../api/types';
-import { CoordinatorDocumentsPanel } from './coordinator-documents-panel';
 import { TakeOverTaskForm } from './take-over-task-form';
 import { TaskStartupStatus } from './task-startup-status';
 
@@ -64,30 +60,7 @@ const CoordinatorContent = observer(function CoordinatorContent({
   taskId: string;
   children: ReactNode;
 }) {
-  const [tab, setTab] = useState<'conversation' | 'tasks' | 'documents'>('conversation');
-  const composition = useTaskComposition();
   const queryClient = useQueryClient();
-  const key = ['coordinator', taskId];
-  const { data: record } = useQuery({
-    queryKey: key,
-    queryFn: async () => (await getCoordinationClient()).getByTask({ taskId }),
-  });
-  const { navigate } = useNavigate();
-  const [titlebarSlot, setTitlebarSlot] = useState<Element | null>(null);
-  useEffect(() => {
-    const connect = () => {
-      const slot = document.querySelector('[data-coordinator-view-switcher-slot]');
-      if (!slot) return false;
-      setTitlebarSlot(slot);
-      return true;
-    };
-    if (connect()) return;
-    const observer = new MutationObserver(() => {
-      if (connect()) observer.disconnect();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
@@ -115,236 +88,157 @@ const CoordinatorContent = observer(function CoordinatorContent({
     };
   }, [taskId, queryClient]);
   return (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      data-testid="coordinator-panel"
-      data-task-id={taskId}
-    >
-      {titlebarSlot &&
-        createPortal(
-          <CoordinatorViewSwitcher
-            tab={tab}
-            onSelect={(next) => {
-              setTab(next);
-              if (next !== 'documents' || isPopoutWindow()) return;
-              composition.chrome.commands.openSidebarTab('files');
-              const path = composition.editorView.openFilePaths.at(-1);
-              if (record && path) void openFileInTaskEditor(record.projectId, taskId, path);
-            }}
-          />,
-          titlebarSlot
-        )}
-      {tab === 'documents' ? (
-        record ? (
-          <CoordinatorDocumentsPanel record={record}>{children}</CoordinatorDocumentsPanel>
-        ) : (
-          <p className="p-4">正在加载主任务工作区…</p>
-        )
-      ) : tab === 'conversation' ? (
-        <div className="min-h-0 flex-1">{children}</div>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-auto p-4">
-          {!record ? (
-            <p>正在加载主任务工作区…</p>
-          ) : (
-            <>
-              <WorkspaceOverview
-                record={record}
-                displayName={
-                  record.kind === 'project'
-                    ? `${getProjectStore(record.projectId)?.name ?? '项目'} 主任务`
-                    : record.name
-                }
-                onChanged={() => queryClient.invalidateQueries({ queryKey: key })}
-              />
-              <section className="my-5 max-w-2xl space-y-5 rounded-lg border border-border p-4">
-                <h2 className="text-sm font-medium">工作区设置</h2>
-                <WorkspaceDetailsSettings record={record} />
-                <WorkspaceAgentFileCard record={record} />
-                <ProjectAccessSettings record={record} />
-                <ResultNotificationSettings record={record} />
-                <details>
-                  <summary className="cursor-pointer text-sm text-foreground-muted">
-                    高级设置
-                  </summary>
-                  <div className="mt-4">
-                    <WorkspaceMigrationSettings record={record} />
-                  </div>
-                </details>
-              </section>
-              <TakeOverTaskForm record={record} />
-              {Object.values(record.tasks).length === 0 && (
-                <p className="mt-4 text-sm text-foreground-muted">
-                  还没有代码任务。可以继续分析和讨论；需要修改仓库时再创建独立 Emdash Task。
-                </p>
-              )}
-              {Object.values(record.tasks).map((task) => (
-                <article key={task.taskId} className="mb-3 rounded-lg border border-border p-3">
-                  <Button
-                    variant="ghost"
-                    disabled={task.taskCreated === false}
-                    onClick={() =>
-                      navigate(taskViewDef({ projectId: task.projectId, taskId: task.taskId }))
-                    }
-                  >
-                    {task.name}
-                  </Button>
-                  <span className="ml-2 text-xs text-foreground-muted">
-                    {getProjectStore(task.projectId)?.name ?? '项目不可用'} ·{' '}
-                    {taskStateLabel(task.state)}
-                  </span>
-                  {task.taskCreated === false && task.state === 'blocked' && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => {
-                        void getCoordinationClient()
-                          .then((client) =>
-                            client.cancelPendingTask({ id: record.id, taskId: task.taskId })
-                          )
-                          .then(() => queryClient.invalidateQueries({ queryKey: key }))
-                          .catch((error) =>
-                            toast.error('无法取消任务', { description: String(error) })
-                          );
-                      }}
-                    >
-                      取消等待中的任务
-                    </Button>
-                  )}
-                  {task.blockedReason && <p className="mt-2 text-sm">{task.blockedReason}</p>}
-                  <TaskStartupStatus
-                    coordinatorId={record.id}
-                    taskId={task.taskId}
-                    cancelled={task.state === 'cancelled'}
-                  />
-                  {task.taskCreated !== false && <TaskPullRequestStatus taskId={task.taskId} />}
-                  {!!task.dependsOn?.length && (
-                    <p className="mt-2 text-xs text-foreground-muted">
-                      前置任务：{task.dependsOn.join(', ')}
-                    </p>
-                  )}
-                  {!!task.documents?.length && (
-                    <details className="mt-2 text-sm" data-testid="assigned-task-documents">
-                      <summary>冻结的任务文档（{task.documents.length}）</summary>
-                      {task.documents.map((doc, index) => (
-                        <details key={index} className="mt-2">
-                          <summary>
-                            {doc.path} · {doc.revision}
-                          </summary>
-                          <p className="text-xs text-foreground-muted">来源：{doc.coordinatorId}</p>
-                          <pre className="max-h-64 overflow-auto p-2 whitespace-pre-wrap">
-                            {doc.content}
-                          </pre>
-                        </details>
-                      ))}
-                    </details>
-                  )}
-                  {task.result && (
-                    <div className="mt-2 space-y-2 text-sm">
-                      <p className="whitespace-pre-wrap">{task.result.summary}</p>
-                      {task.result.checks.map((check, index) => (
-                        <p key={index}>
-                          {check.passed ? '通过' : '失败'}：<code>{check.command}</code>
-                          {check.output && (
-                            <span className="block whitespace-pre-wrap">{check.output}</span>
-                          )}
-                        </p>
-                      ))}
-                      {task.result.commits.length > 0 && (
-                        <p>提交：{task.result.commits.join(', ')}</p>
-                      )}
-                      {task.result.prUrls.map((url) => (
-                        <p key={url}>PR：{url}</p>
-                      ))}
-                      {task.result.unresolved.map((issue, index) => (
-                        <p key={index}>{issue}</p>
-                      ))}
-                      {task.state === 'review' && (
-                        <ResultReview
-                          record={record}
-                          task={task}
-                          onReviewed={() => queryClient.invalidateQueries({ queryKey: key })}
-                        />
-                      )}
-                      {task.review && <p>验收：{task.review.note}</p>}
-                    </div>
-                  )}
-                </article>
-              ))}
-              {record.events.some((event) => event.error && event.state === 'pending') && (
-                <div className="space-y-2">
-                  <p>有结果已保存，正在等待通知工作区的结果通知会话。</p>
-                  <Button
-                    onClick={() => {
-                      void getCoordinationClient()
-                        .then((client) => client.retryDelivery({ id: record.id }))
-                        .catch((error) =>
-                          toast.error('无法发送结果通知', { description: String(error) })
-                        );
-                    }}
-                  >
-                    重试结果通知
-                  </Button>
-                </div>
-              )}
-            </>
+    <div className="h-full min-h-0" data-testid="coordinator-panel" data-task-id={taskId}>
+      {children}
+    </div>
+  );
+});
+
+export const CoordinatorOverviewPanel = observer(function CoordinatorOverviewPanel() {
+  const { taskId } = useTaskViewContext();
+  const queryClient = useQueryClient();
+  const key = ['coordinator', taskId];
+  const { data: record } = useQuery({
+    queryKey: key,
+    queryFn: async () => (await getCoordinationClient()).getByTask({ taskId }),
+  });
+  const { navigate } = useNavigate();
+  if (!record) return <p className="p-4">正在加载主任务工作区…</p>;
+  return (
+    <div className="h-full min-h-0 overflow-auto p-3" data-testid="coordinator-overview-panel">
+      <WorkspaceOverview
+        record={record}
+        displayName={
+          record.kind === 'project'
+            ? `${getProjectStore(record.projectId)?.name ?? '项目'} 主任务`
+            : record.name
+        }
+        onChanged={() => queryClient.invalidateQueries({ queryKey: key })}
+      />
+      <details className="my-3 space-y-3 rounded-lg border border-border p-3">
+        <summary className="cursor-pointer text-sm font-medium">全局 Todo</summary>
+        <GlobalTodoPanel
+          addWorkspaceItem={async ({ title, detail }) => {
+            await (
+              await getCoordinationClient()
+            ).addWorkItem({
+              id: record.id,
+              requestId: crypto.randomUUID(),
+              title,
+              detail,
+            });
+            await queryClient.invalidateQueries({ queryKey: key });
+          }}
+        />
+      </details>
+      <section className="my-3 space-y-4 rounded-lg border border-border p-3">
+        <h2 className="text-sm font-medium">工作区设置</h2>
+        <WorkspaceDetailsSettings record={record} />
+        <WorkspaceAgentFileCard record={record} />
+        <ProjectAccessSettings record={record} />
+        <ResultNotificationSettings record={record} />
+        <details>
+          <summary className="cursor-pointer text-sm text-foreground-muted">高级设置</summary>
+          <div className="mt-4">
+            <WorkspaceMigrationSettings record={record} />
+          </div>
+        </details>
+      </section>
+      <TakeOverTaskForm record={record} />
+      {Object.values(record.tasks).length === 0 && (
+        <p className="mt-3 text-sm text-foreground-muted">
+          还没有代码任务。可以继续分析和讨论；需要修改仓库时再创建独立 Emdash Task。
+        </p>
+      )}
+      {Object.values(record.tasks).map((task) => (
+        <article key={task.taskId} className="mb-3 rounded-lg border border-border p-3">
+          <Button
+            variant="ghost"
+            disabled={task.taskCreated === false}
+            onClick={() =>
+              navigate(taskViewDef({ projectId: task.projectId, taskId: task.taskId }))
+            }
+          >
+            {task.name}
+          </Button>
+          <span className="ml-2 text-xs text-foreground-muted">
+            {getProjectStore(task.projectId)?.name ?? '项目不可用'} · {taskStateLabel(task.state)}
+          </span>
+          {task.taskCreated === false && task.state === 'blocked' && (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                void getCoordinationClient()
+                  .then((client) =>
+                    client.cancelPendingTask({ id: record.id, taskId: task.taskId })
+                  )
+                  .then(() => queryClient.invalidateQueries({ queryKey: key }))
+                  .catch((error) => toast.error('无法取消任务', { description: String(error) }));
+              }}
+            >
+              取消等待中的任务
+            </Button>
           )}
+          {task.blockedReason && <p className="mt-2 text-sm">{task.blockedReason}</p>}
+          <TaskStartupStatus
+            coordinatorId={record.id}
+            taskId={task.taskId}
+            cancelled={task.state === 'cancelled'}
+          />
+          {task.taskCreated !== false && <TaskPullRequestStatus taskId={task.taskId} />}
+          {!!task.dependsOn?.length && (
+            <p className="mt-2 text-xs text-foreground-muted">
+              前置任务：{task.dependsOn.join(', ')}
+            </p>
+          )}
+          {task.result && (
+            <div className="mt-2 space-y-2 text-sm">
+              <p className="whitespace-pre-wrap">{task.result.summary}</p>
+              {task.result.checks.map((check, index) => (
+                <p key={index}>
+                  {check.passed ? '通过' : '失败'}：<code>{check.command}</code>
+                  {check.output && (
+                    <span className="block whitespace-pre-wrap">{check.output}</span>
+                  )}
+                </p>
+              ))}
+              {task.result.commits.length > 0 && <p>提交：{task.result.commits.join(', ')}</p>}
+              {task.result.prUrls.map((url) => (
+                <p key={url}>PR：{url}</p>
+              ))}
+              {task.result.unresolved.map((issue, index) => (
+                <p key={index}>{issue}</p>
+              ))}
+              {task.state === 'review' && (
+                <ResultReview
+                  record={record}
+                  task={task}
+                  onReviewed={() => queryClient.invalidateQueries({ queryKey: key })}
+                />
+              )}
+              {task.review && <p>验收：{task.review.note}</p>}
+            </div>
+          )}
+        </article>
+      ))}
+      {record.events.some((event) => event.error && event.state === 'pending') && (
+        <div className="space-y-2">
+          <p>有结果已保存，正在等待通知工作区的结果通知会话。</p>
+          <Button
+            onClick={() => {
+              void getCoordinationClient()
+                .then((client) => client.retryDelivery({ id: record.id }))
+                .catch((error) => toast.error('无法发送结果通知', { description: String(error) }));
+            }}
+          >
+            重试结果通知
+          </Button>
         </div>
       )}
     </div>
   );
 });
-
-function CoordinatorViewSwitcher({
-  tab,
-  onSelect,
-}: {
-  tab: 'conversation' | 'tasks' | 'documents';
-  onSelect(tab: 'conversation' | 'tasks' | 'documents'): void;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label="主任务工作区视图"
-      className="flex items-center gap-0.5 rounded-md bg-background-tertiary-1 p-0.5"
-      data-testid="coordinator-view-switcher"
-    >
-      <Button
-        type="button"
-        size="xs"
-        variant={tab === 'tasks' ? 'secondary' : 'ghost'}
-        aria-pressed={tab === 'tasks'}
-        data-testid="coordinator-tasks-tab"
-        onClick={() => onSelect('tasks')}
-      >
-        <LayoutDashboard className="size-3.5" />
-        概览
-      </Button>
-      <Button
-        type="button"
-        size="xs"
-        variant={tab === 'conversation' ? 'secondary' : 'ghost'}
-        aria-pressed={tab === 'conversation'}
-        data-testid="coordinator-conversation-tab"
-        onClick={() => onSelect('conversation')}
-      >
-        <MessageSquare className="size-3.5" />
-        对话
-      </Button>
-      <Button
-        type="button"
-        size="xs"
-        variant={tab === 'documents' ? 'secondary' : 'ghost'}
-        aria-pressed={tab === 'documents'}
-        data-testid="coordinator-documents-tab"
-        onClick={() => onSelect('documents')}
-      >
-        <FileText className="size-3.5" />
-        文档
-      </Button>
-    </div>
-  );
-}
 
 const workItemStateLabels = {
   open: '待开始',

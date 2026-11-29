@@ -52,6 +52,128 @@ export interface MarkdownProps {
    * whenever they change. Requires `headingIdPrefix`.
    */
   onHeadings?: (headings: MarkdownHeading[]) => void;
+  /** Expose exact source offsets on selectable text in the document editor. */
+  sourceOffsets?: boolean;
+  /** Wrap these source ranges in `<mark>` elements so annotations stay visible. */
+  annotationMarks?: readonly MarkdownAnnotationMark[];
+}
+
+export type MarkdownAnnotationMark = {
+  id: string;
+  start: number;
+  end: number;
+  status: string;
+};
+
+type SourceNode = {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  position?: { start: { offset?: number }; end: { offset?: number } };
+  children?: SourceNode[];
+};
+
+function rehypeSourceOffsets(source: string) {
+  return (tree: SourceNode) => {
+    function visit(node: SourceNode): SourceNode {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (
+        node.type === 'text' &&
+        node.value?.trim() &&
+        start !== undefined &&
+        end !== undefined &&
+        source.slice(start, end) === node.value
+      ) {
+        return {
+          type: 'element',
+          tagName: 'span',
+          properties: { dataMdSourceStart: start },
+          children: [node],
+        };
+      }
+      if (node.children && !['code', 'pre', 'table', 'svg', 'math'].includes(node.tagName ?? '')) {
+        node.children = node.children.map(visit);
+      }
+      return node;
+    }
+    visit(tree);
+  };
+}
+
+function textSegment(value: string, start: number, end: number): SourceNode {
+  return {
+    type: 'text',
+    value,
+    position: { start: { offset: start }, end: { offset: end } },
+  };
+}
+
+function splitAnnotatedText(
+  node: SourceNode,
+  marks: readonly MarkdownAnnotationMark[]
+): SourceNode[] {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  const value = node.value;
+  if (start === undefined || end === undefined || !value) return [node];
+  const overlapping = marks
+    .map((mark) => ({ mark, from: Math.max(start, mark.start), to: Math.min(end, mark.end) }))
+    .filter((entry) => entry.to > entry.from)
+    .sort((left, right) => left.from - right.from || right.to - left.to);
+  if (overlapping.length === 0) return [node];
+  const boundaries = new Set<number>([start, end]);
+  for (const entry of overlapping) {
+    boundaries.add(entry.from);
+    boundaries.add(entry.to);
+  }
+  const sorted = Array.from(boundaries).sort((left, right) => left - right);
+  const segments: SourceNode[] = [];
+  for (let index = 0; index < sorted.length - 1; index++) {
+    const from = sorted[index]!;
+    const to = sorted[index + 1]!;
+    if (to <= from) continue;
+    const text = value.slice(from - start, to - start);
+    if (!text) continue;
+    const covering = overlapping.find((entry) => entry.from <= from && entry.to >= to)?.mark;
+    if (covering) {
+      segments.push({
+        type: 'element',
+        tagName: 'mark',
+        properties: {
+          className: ['markdown-annotation-mark'],
+          dataAnnotationId: covering.id,
+          dataAnnotationStatus: covering.status,
+          dataMdSourceStart: from,
+        },
+        children: [textSegment(text, from, to)],
+      });
+    } else {
+      // Keep a source anchor for every segment: the preview selection mapper
+      // reads the immediate parent's offset, not the original text node's.
+      segments.push({
+        type: 'element',
+        tagName: 'span',
+        properties: { dataMdSourceStart: from },
+        children: [textSegment(text, from, to)],
+      });
+    }
+  }
+  return segments;
+}
+
+function rehypeAnnotationMarks(marks: readonly MarkdownAnnotationMark[]) {
+  return (tree: SourceNode) => {
+    function visitChildren(children: SourceNode[]): SourceNode[] {
+      return children.flatMap((child) => {
+        if (child.type === 'text') return splitAnnotatedText(child, marks);
+        if (child.children) child.children = visitChildren(child.children);
+        return [child];
+      });
+    }
+    tree.children = visitChildren(tree.children ?? []);
+  };
 }
 
 type RehypePlugins = NonNullable<ReactMarkdownOptions['rehypePlugins']>;
@@ -65,11 +187,16 @@ const REMARK_PLUGINS: RemarkPlugins = [remarkGfm, remarkMath];
 // are assigned after sanitize, which would otherwise clobber them.
 function buildRehypePlugins(
   allowHtml: boolean,
-  headingIds: Parameters<typeof rehypeHeadingIds>[0] | undefined
+  headingIds: Parameters<typeof rehypeHeadingIds>[0] | undefined,
+  source: string | undefined,
+  annotationMarks: readonly MarkdownAnnotationMark[] | undefined
 ): RehypePlugins {
   const plugins: RehypePlugins = allowHtml ? [rehypeRaw] : [];
   plugins.push([rehypeSanitize, sanitizeSchema]);
   if (headingIds) plugins.push([rehypeHeadingIds, headingIds]);
+  if (source !== undefined) plugins.push([rehypeSourceOffsets, source]);
+  if (annotationMarks && annotationMarks.length > 0)
+    plugins.push([rehypeAnnotationMarks, annotationMarks]);
   plugins.push(rehypeKatex);
   return plugins;
 }
@@ -430,6 +557,8 @@ export function Markdown({
   onOpenLink,
   headingIdPrefix,
   onHeadings,
+  sourceOffsets,
+  annotationMarks,
 }: MarkdownProps) {
   const normalizedContent = React.useMemo(() => normalizeLatexDelimiters(content), [content]);
   const fullComponents = useFullComponents(resolveImage, onOpenLink);
@@ -452,9 +581,11 @@ export function Markdown({
               onHeadings: (headings) => {
                 renderedHeadings.current = headings;
               },
-            }
+            },
+        sourceOffsets && normalizedContent === content ? content : undefined,
+        annotationMarks
       ),
-    [allowHtml, headingIdPrefix]
+    [allowHtml, headingIdPrefix, sourceOffsets, normalizedContent, content, annotationMarks]
   );
 
   React.useEffect(() => {

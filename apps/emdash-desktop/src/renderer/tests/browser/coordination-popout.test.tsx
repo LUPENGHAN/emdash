@@ -61,9 +61,6 @@ vi.mock('@core/primitives/navigation/browser/navigation-hooks', async (importOri
     MainPanel: ConversationContent,
   }),
 }));
-vi.mock('@core/features/coordination/browser/coordinator-documents-panel', () => ({
-  CoordinatorDocumentsPanel: () => null,
-}));
 vi.mock('@core/features/integrations/contributions/browser/integrations-provider', () => ({
   IntegrationsProvider: PassThrough,
 }));
@@ -102,7 +99,7 @@ function ConversationContent() {
 }
 
 it.each(['main', 'popout'] as const)(
-  'opens the conversation first in the %s window',
+  'keeps the conversation as the only workspace surface in the %s window',
   async (window) => {
     state.popout = window === 'popout';
     const host = document.createElement('div');
@@ -115,7 +112,6 @@ it.each(['main', 'popout'] as const)(
           <PopoutApp popoutId="popout-1" />
         ) : (
           <QueryClientProvider client={queryClient}>
-            <span data-coordinator-view-switcher-slot />
             <ConversationContent />
           </QueryClientProvider>
         )
@@ -123,26 +119,15 @@ it.each(['main', 'popout'] as const)(
     try {
       await act(async () => renderWindow());
 
-      const switcher = page.getByRole('group', { name: '主任务工作区视图' });
-      const overview = switcher.getByRole('button', { name: '概览' });
-      const conversation = switcher.getByRole('button', { name: '对话' });
       const content = page.getByTestId('workspace-conversation');
       await expect.element(content).toBeVisible();
-      await expect.element(conversation).toHaveAttribute('aria-pressed', 'true');
+      await expect
+        .element(page.getByRole('group', { name: '主任务工作区视图' }))
+        .not.toBeInTheDocument();
 
-      await act(async () => overview.click());
-      await expect.element(overview).toHaveAttribute('aria-pressed', 'true');
-      await expect.element(content).not.toBeInTheDocument();
-
-      await act(async () => conversation.click());
-      await expect.element(content).toBeVisible();
-
-      await act(async () => overview.click());
-      await expect.element(overview).toHaveAttribute('aria-pressed', 'true');
       await act(async () => root.render(null));
       await act(async () => renderWindow());
       await expect.element(content).toBeVisible();
-      await expect.element(conversation).toHaveAttribute('aria-pressed', 'true');
     } finally {
       await act(async () => root.unmount());
       queryClient.clear();

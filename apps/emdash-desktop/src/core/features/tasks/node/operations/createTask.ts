@@ -240,10 +240,26 @@ export async function prepareCreateTask(
     }
     let compiled: ReturnType<typeof compileWorktreePayload>;
     try {
+      const coordinationName =
+        params.taskConfig.name === '主任务工作区'
+          ? `${project.project.name}-主任务`
+          : params.taskConfig.name;
       compiled = compileWorktreePayload({
         repoPath: project.repoPath,
         worktreeRoot: root.data,
         branchName,
+        ...(gitPlan.purpose === 'management' && {
+          managementDirectory:
+            Array.from(
+              coordinationName
+                .normalize('NFC')
+                .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+                .replace(/-+/gu, '-')
+                .replace(/^[-_]+|[-_]+$/gu, '')
+            )
+              .slice(0, 36)
+              .join('') || '工作区',
+        }),
         preservePatterns,
       });
     } catch (error) {

@@ -11,15 +11,6 @@ import type {
   TaskDeletePreflightItem,
 } from '@core/primitives/tasks/api';
 import {
-  documentReferencesSchema,
-  type ManagementDocumentReference,
-  type ManagementDocument,
-  type DocumentCommit,
-  type DocumentWrite,
-  documentMigrationInputSchema,
-  type DocumentMigrationInput,
-} from '../api/documents';
-import {
   canTransitionOptimizationRun,
   requiresOptimizationConfirmation,
   type LivePromotion,
@@ -42,7 +33,6 @@ import {
   type ProjectAccess,
   type ResultRoutingPolicy,
   type TakeoverPreview,
-  type DocumentStorage,
   type CoordinatorDeleteTaskPreview,
   type CoordinatorPermanentDeleteOptions,
   type CoordinatorPermanentDeletePreview,
@@ -54,7 +44,6 @@ import {
   type WorkspaceConversation,
 } from '../api/types';
 import { coordinatorPrincipal, mayAccessProject, mayAccessTask } from './coordinator-access';
-import type { CoordinatorDocuments } from './coordinator-documents';
 import type { WorkspaceAgentFiles } from './workspace-agent-files';
 
 type Dependencies = {
@@ -62,20 +51,12 @@ type Dependencies = {
     status(taskId: string): Promise<TaskDelegationStatus | null>;
     retry(caller: AgentCaller, taskId: string): Promise<AgentControlResult>;
   };
-  documents?: Pick<CoordinatorDocuments, 'describe' | 'create' | 'read'> &
-    Partial<
-      Pick<
-        CoordinatorDocuments,
-        | 'commit'
-        | 'pushTargets'
-        | 'pushTarget'
-        | 'preparePush'
-        | 'write'
-        | 'readMigrationSource'
-        | 'copyMigrationDocument'
-      >
-    >;
   agentFiles?: WorkspaceAgentFiles;
+  linkedRepositoryContext?(
+    record: Coordinator,
+    projectId: string,
+    workerTaskId?: string
+  ): Promise<unknown>;
   store: {
     getOrThrow(id: string): Promise<Coordinator | null>;
     setOrThrow(id: string, value: Coordinator): Promise<void>;
@@ -129,7 +110,7 @@ Before planning or updating a cross-project solution, call get_main_agent_contex
 Coordinate existing Emdash tasks through MCP.
 Use native subagents for parallel analysis, review and bounded work inside this workspace. They share the root Agent environment and do not need separate Emdash tasks.
 Create an Emdash task only when work genuinely needs an isolated worktree, branch or independently reviewable delivery unit; do not turn every delegated subtask into a new task process.
-Specify a stable request_id when creating a task and reuse it for retries. You may select agent, supplier_id, model and effort. Use depends_on for tasks that must wait for approved prerequisite results. Attach only relevant workspace documents with document_refs; their versions and content are frozen for that task.
+Specify a stable request_id when creating a task and reuse it for retries. You may select agent, supplier_id, model and effort. Use depends_on for tasks that must wait for approved prerequisite results. Put any document content the task needs directly in its prompt.
 If a saved task fails to start, inspect get_task_status and use retry_task with its task ID after fixing the failure. This also works after a receiver switch or explicit task takeover; do not create a replacement task to recover startup.
 Use create_pull_request with the assigned task ID and a stable request_id to push its code branch and open a PR. Specify the push remote and target repository/branch when project defaults are insufficient. Inspect get_task_status.pullRequests and use retry_pull_request to resume a saved request without changing its frozen source or target.
 Workers must call submit_task_result with commits, checks and unresolved issues. Inspect their changes and evidence before reviewing a result.
@@ -624,12 +605,7 @@ export class CoordinatorService {
           .digest('hex'),
         migratedFromId: source.id,
         supersededById: undefined,
-        documentStorage: undefined,
-        documentMigration: undefined,
         workspaceAgentFile: undefined,
-        documentStorageHistory: source.documentStorage
-          ? [...(source.documentStorageHistory ?? []), source.documentStorage]
-          : source.documentStorageHistory,
         createdAt: now,
         updatedAt: now,
       };
@@ -749,28 +725,6 @@ export class CoordinatorService {
         taskId: owner.taskId,
       });
   }
-  async documentStorageReferences(projectId: string) {
-    const records = Object.values(await this.deps.store.getAll())
-      .filter(Boolean)
-      .map((value) => this.parseRecord(value));
-    return records
-      .filter((record) => {
-        const migration = record.documentMigration;
-        const pending =
-          migration &&
-          !['complete', 'cancelled'].includes(migration.phase) &&
-          (migration.source.projectId === projectId || migration.target.projectId === projectId);
-        return (
-          pending ||
-          (record.projectId !== projectId && record.documentStorage?.projectId === projectId)
-        );
-      })
-      .map((record) => ({
-        coordinatorId: record.id,
-        projectId: record.projectId,
-        name: record.name,
-      }));
-  }
   async delegationStatus(id: string, taskId: string) {
     const record = await this.get(id);
     if (!record.tasks[taskId]) throw new Error('This main task workspace does not own the task.');
@@ -815,18 +769,23 @@ export class CoordinatorService {
   }
   async instructionsForTask(taskId: string): Promise<string | undefined> {
     const records = await this.list();
-    const main = records.find(
-      (record) =>
-        record.legacyRuntime?.taskId === taskId ||
-        `workspace:${record.id}` === taskId ||
-        Object.values(record.agentRuns).some((run) => run.taskId === taskId)
-    );
+    const main = records.find((record) => this.workspaceTaskIds(record).has(taskId));
     if (main) {
-      const workspaceContext = await this.workspaceAgentFileContext(main);
+      const [workspaceContext, repositories] = await Promise.all([
+        this.workspaceAgentFileContext(main),
+        this.repositoryInstructions(
+          main,
+          main.projectIds.filter(
+            (id) =>
+              id === main.projectId ||
+              main.projectAccess?.mode !== 'selected' ||
+              main.projectAccess.projectIds.includes(id)
+          )
+        ),
+      ]);
       return `${workspaceContext}${instruction}
-Workspace document push target: ${JSON.stringify(main.documentPushTarget ?? null)}.
-Workspace document storage: ${JSON.stringify(main.documentStorage ? { projectId: main.documentStorage.projectId, taskId: main.documentStorage.taskId, state: main.documentStorage.state } : null)}. Use read_management_document and write_management_document to access the configured storage; it may be outside your conversation's working directory. Updating a file requires the returned disk version as expected_revision. Creating or editing a document does not commit or push it.
-Keep workspace documents local until a personal fork is explicitly configured. A saved target does not trigger a push. When a push is requested, check get_task_status for this main task to obtain its current documentPushTarget; never substitute a default code remote or push code baseline refs.`;
+${repositories}
+Workspace documents are ordinary files in this workspace. Read and write them with your normal file tools; do not use an MCP document tool to edit them.`;
     }
     const owner = records.find((record) => record.tasks[taskId]);
     const assignment = owner?.tasks[taskId];
@@ -853,19 +812,49 @@ Keep workspace documents local until a personal fork is explicitly configured. A
       const workspaceContext = workspaceFile
         ? this.formatWorkspaceAgentFileContext(workspaceFile)
         : '';
+      const permitted = new Set([
+        assignment.projectId,
+        ...(assignment.grantedProjectIds ?? []).filter(
+          (id) =>
+            owner.projectAccess?.mode !== 'selected' || owner.projectAccess.projectIds.includes(id)
+        ),
+      ]);
+      const repository = await this.repositoryInstructions(owner, [...permitted], taskId);
       return `${workspaceContext}You are executing delegated Emdash task ${taskId}.
+${repository}
 Keep code on this task's branch. Before finishing, call submit_task_result with this task ID,
 a stable request_id, a summary, commit references, checks actually run and unresolved issues.
 Do not mark the task complete yourself. A member of the responsible main task workspace reviews your result.
-Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ?? [])}. These references do not install changes into this repository; consume the specified commits or versions explicitly.
-Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use these saved versions as task context. They grant access only to these snapshots, not to the rest of the source workspace document storage. Read a snapshot through read_management_document with its coordinatorId, path and revision.`;
+Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ?? [])}. These references do not install changes into this repository; consume the specified commits or versions explicitly.`;
     }
     return undefined;
+  }
+
+  private async repositoryInstructions(
+    record: Coordinator,
+    projectIds: string[],
+    workerTaskId?: string
+  ): Promise<string> {
+    const resolve = this.deps.linkedRepositoryContext;
+    if (!resolve || !projectIds.length) return '';
+    const repositories = await Promise.all(
+      projectIds.map((id) => resolve(record, id, workerTaskId))
+    );
+    return `Linked repository context (metadata only, not an authorization grant): ${JSON.stringify(repositories)}`;
   }
   private parseRecord(value: unknown): Coordinator {
     const parsed = coordinatorRecord.safeParse(value);
     if (parsed.status !== 'ok') throw new Error(`Cannot read coordinator record: ${parsed.status}`);
     const stored = coordinatorRecord.schema.parse(parsed.data);
+    // The document storage model is retired. Parsing stays compatible with old
+    // records, but the deprecated fields are dropped on the next save.
+    const legacy = stored as unknown as Record<string, unknown>;
+    delete legacy.documentPushTarget;
+    delete legacy.documentStorage;
+    delete legacy.documentMigration;
+    delete legacy.documentStorageHistory;
+    for (const task of Object.values(stored.tasks))
+      delete (task as unknown as Record<string, unknown>).documents;
     const latestRun = Object.values(stored.agentRuns)
       .filter((run) => run.owner.kind === 'conversation')
       .sort((left, right) => right.startedAt - left.startedAt)[0];
@@ -975,7 +964,9 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     return new Set([
       `workspace:${record.id}`,
       ...(record.legacyRuntime ? [record.legacyRuntime.taskId] : []),
-      ...Object.values(record.agentRuns).map((run) => run.taskId),
+      ...Object.values(record.agentRuns)
+        .filter((run) => run.owner.kind === 'conversation')
+        .map((run) => run.taskId),
     ]);
   }
 
@@ -1149,401 +1140,6 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     const record = await this.get(id);
     if (record.deletedAt) throw new Error('该工作区位于 Trash（废纸篓），请先恢复。');
     return record;
-  }
-  private documentService() {
-    if (!this.deps.documents) throw new Error('Workspace documents are unavailable.');
-    return this.deps.documents;
-  }
-  private async documentRecord(id: string) {
-    const saved = await this.get(id);
-    await this.assertDocumentAvailable(saved);
-    if (!saved.documentStorage && !saved.legacyRuntime?.params)
-      throw new Error('请先明确启用工作区文档存储；浏览工作区不会自动创建管理 worktree。');
-    return saved;
-  }
-  private async assertDocumentAvailable(saved: Coordinator) {
-    await this.deps.assertProjectAvailable(saved.projectId);
-    if (saved.documentStorage) {
-      await this.deps.assertProjectAvailable(saved.documentStorage.projectId);
-      if (saved.documentStorage.state !== 'ready')
-        throw new Error(
-          'Document storage setup is incomplete. Retry setup using the saved project.'
-        );
-      const state = await this.deps
-        .resources()
-        .findTask(saved.documentStorage.taskId, saved.documentStorage.projectId);
-      if (state !== 'available')
-        throw new Error('The saved document workspace is unavailable. Its binding is preserved.');
-    }
-  }
-  async createDocumentStorage(id: string, projectId: string): Promise<Coordinator> {
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      await this.deps.assertProjectAvailable(record.projectId);
-      await this.deps.assertProjectAvailable(projectId);
-      const runtime = this.deps.resources();
-      if (
-        record.documentMigration &&
-        !['complete', 'cancelled'].includes(record.documentMigration.phase)
-      )
-        throw new Error(
-          'Finish or cancel the pending document migration before setting up storage.'
-        );
-      let storage = record.documentStorage;
-      if (storage && storage.projectId !== projectId)
-        throw new Error('Use document migration to change the saved storage project.');
-      if (!storage) {
-        if (
-          record.legacyRuntime?.params &&
-          record.legacyRuntime.params.workspaceConfig.git.kind !== 'none'
-        )
-          throw new Error('Use document migration to preserve the documents in this workspace.');
-        storage = await this.prepareDocumentTarget(record, projectId);
-        record.documentStorage = storage;
-        await this.save(record);
-      }
-      const state = await runtime.findTask(storage.taskId, storage.projectId);
-      if (state === 'deleted')
-        throw new Error(
-          'The document storage task was removed or archived. Its binding is preserved.'
-        );
-      if (state === 'missing') await runtime.create(storage.params);
-      await runtime.activate(storage.taskId, storage.projectId);
-      if (storage.state !== 'ready') {
-        storage.state = 'ready';
-        record.projectIds = [...new Set([...record.projectIds, storage.projectId])];
-        await this.save(record);
-      }
-      return record;
-    });
-  }
-  async cancelDocumentStorageSetup(id: string, taskId: string): Promise<Coordinator> {
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      await this.deps.assertProjectAvailable(record.projectId);
-      const storage = record.documentStorage;
-      if (!storage) return record;
-      if (storage.taskId !== taskId)
-        throw new Error('The document storage setup changed. Refresh before cancelling.');
-      if (storage.state !== 'preparing')
-        throw new Error('Use document migration to preserve the saved documents.');
-      record.documentStorageHistory = [...(record.documentStorageHistory ?? []), storage];
-      record.documentStorage = undefined;
-      record.documentPushTarget = undefined;
-      await this.save(record);
-      return record;
-    });
-  }
-  private async prepareDocumentTarget(
-    record: Coordinator,
-    projectId: string
-  ): Promise<DocumentStorage> {
-    const taskId = randomUUID();
-    const params = await this.deps.resources().prepare(
-      {
-        taskId: this.runtimeTaskId(record) ?? `workspace:${record.id}`,
-        conversationId:
-          record.notificationConversationId ??
-          record.legacyRuntime?.conversationId ??
-          record.inboxConversationId ??
-          `workspace-inbox:${record.id}`,
-        projectId: record.projectId,
-        providerId: 'emdash-workspace',
-        title: record.name,
-        cwd: null,
-      },
-      { kind: 'create_task', projectId, name: `${record.name} documents` },
-      { taskId, conversationId: randomUUID(), role: 'coordination' }
-    );
-    if (
-      params.workspaceConfig.git.kind !== 'management' ||
-      params.workspaceConfig.workspace.kind !== 'new-worktree'
-    )
-      throw new Error('Choose a Git repository for management document storage.');
-    params.taskConfig.role = 'coordination';
-    params.taskConfig.initialConversation = undefined;
-    return { projectId, taskId, params, state: 'preparing' };
-  }
-  async prepareDocumentMigration(id: string, input: DocumentMigrationInput): Promise<Coordinator> {
-    const selected = documentMigrationInputSchema.parse(input);
-    for (const path of selected.paths) this.assertMutableWorkspaceDocumentPath(path, 'move');
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      await this.deps.assertProjectAvailable(record.projectId);
-      await this.deps.assertProjectAvailable(selected.projectId);
-      const paths = [...new Set(selected.paths)].sort();
-      const fingerprint = createHash('sha256')
-        .update(JSON.stringify([selected.projectId, paths]))
-        .digest('hex');
-      if (record.documentMigration?.id === selected.requestId) {
-        if (record.documentMigration.fingerprint !== fingerprint)
-          throw new Error('This migration request has different parameters.');
-        return record;
-      }
-      if (
-        record.documentMigration &&
-        !['complete', 'cancelled'].includes(record.documentMigration.phase)
-      )
-        throw new Error('Finish or cancel the pending document migration first.');
-      const source =
-        record.documentStorage ??
-        (record.legacyRuntime?.params
-          ? {
-              projectId: record.projectId,
-              taskId: record.legacyRuntime.taskId,
-              params: record.legacyRuntime.params,
-              state: 'ready' as const,
-            }
-          : undefined);
-      if (!source)
-        throw new Error('Set up document storage before preparing a document migration.');
-      if (source.state !== 'ready')
-        throw new Error('Finish the saved document storage setup first.');
-      const documents = this.documentService();
-      if (!documents.readMigrationSource) throw new Error('Document migration is unavailable.');
-      const files: ManagementDocument[] = [];
-      for (const path of paths)
-        files.push(await documents.readMigrationSource(record, source, path));
-      if (
-        files.reduce((bytes, file) => bytes + Buffer.byteLength(file.content, 'utf8'), 0) >
-        16 * 1024 * 1024
-      )
-        throw new Error('Choose workspace documents totaling no more than 16 MiB per migration.');
-      const target = await this.prepareDocumentTarget(record, selected.projectId);
-      record.documentMigration = {
-        id: selected.requestId,
-        fingerprint,
-        source,
-        target,
-        files,
-        copied: [],
-        phase: 'prepared',
-      };
-      await this.save(record);
-      return record;
-    });
-  }
-  async runDocumentMigration(id: string, migrationId: string): Promise<Coordinator> {
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      const migration = record.documentMigration;
-      if (!migration || migration.id !== migrationId)
-        throw new Error('The document migration changed. Refresh before continuing.');
-      if (migration.phase === 'complete') return record;
-      if (migration.phase === 'cancelled')
-        throw new Error('This document migration was cancelled.');
-      const documents = this.documentService();
-      if (!documents.readMigrationSource || !documents.copyMigrationDocument)
-        throw new Error('Document migration is unavailable.');
-      const readSource = documents.readMigrationSource.bind(documents);
-      const copy = documents.copyMigrationDocument.bind(documents);
-      const verifySource = async () => {
-        for (const file of migration.files) {
-          const actual = await readSource(record, migration.source, file.path);
-          if (
-            actual.workspaceId !== file.workspaceId ||
-            actual.revision !== file.revision ||
-            actual.content !== file.content
-          )
-            throw new Error(
-              `Source document changed: ${file.path}. Cancel this plan and prepare a migration from the saved source.`
-            );
-        }
-      };
-      try {
-        await this.deps.assertProjectAvailable(record.projectId);
-        await this.deps.assertProjectAvailable(migration.target.projectId);
-        await verifySource();
-        const runtime = this.deps.resources();
-        const state = await runtime.findTask(migration.target.taskId, migration.target.projectId);
-        if (state === 'deleted')
-          throw new Error('The migration destination was removed. Original storage is preserved.');
-        if (state === 'missing') await runtime.create(migration.target.params);
-        await runtime.activate(migration.target.taskId, migration.target.projectId);
-        migration.target.state = 'ready';
-        migration.phase = 'copying';
-        migration.error = undefined;
-        await this.save(record);
-        for (const file of migration.files) {
-          const copied = await copy(record, migration.target, file);
-          if (copied.content !== file.content)
-            throw new Error(`Document copy verification failed: ${file.path}`);
-          migration.copied = [
-            ...migration.copied.filter((entry) => entry.path !== file.path),
-            { path: file.path, revision: copied.revision },
-          ];
-          await this.save(record);
-        }
-        await verifySource();
-        for (const file of migration.files) {
-          const revision = migration.copied.find((entry) => entry.path === file.path)?.revision;
-          if (!revision) throw new Error(`Missing copied document version: ${file.path}`);
-          const copied = await documents.read(
-            { ...record, documentStorage: migration.target },
-            file.path,
-            revision
-          );
-          if (copied.content !== file.content)
-            throw new Error(`Document verification failed: ${file.path}`);
-        }
-        migration.phase = 'verified';
-        await this.save(record);
-        record.documentStorageHistory = [
-          ...(record.documentStorageHistory ?? []).filter(
-            (entry) => entry.taskId !== migration.source.taskId
-          ),
-          migration.source,
-        ];
-        record.documentStorage = migration.target;
-        record.documentPushTarget = undefined;
-        record.projectIds = [...new Set([...record.projectIds, migration.target.projectId])];
-        migration.phase = 'complete';
-        await this.save(record);
-        return record;
-      } catch (error) {
-        const persisted = await this.get(id);
-        if (persisted.documentMigration?.id === migrationId) {
-          persisted.documentMigration.error =
-            error instanceof Error ? error.message : String(error);
-          await this.save(persisted);
-        }
-        throw error;
-      }
-    });
-  }
-  async cancelDocumentMigration(id: string, migrationId: string): Promise<Coordinator> {
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      const migration = record.documentMigration;
-      if (!migration || migration.id !== migrationId)
-        throw new Error('The document migration changed. Refresh before cancelling.');
-      if (migration.phase === 'complete')
-        throw new Error(
-          'The migration is complete. Prepare another migration to move documents again.'
-        );
-      if (migration.phase === 'cancelled') return record;
-      record.documentStorageHistory = [...(record.documentStorageHistory ?? []), migration.target];
-      migration.phase = 'cancelled';
-      await this.save(record);
-      return record;
-    });
-  }
-  async documentWorkspace(id: string) {
-    return this.documentService().describe(await this.documentRecord(id));
-  }
-  async createDocument(id: string, path: string) {
-    this.assertMutableWorkspaceDocumentPath(path, 'create');
-    return this.documentService().create(await this.documentRecord(id), path);
-  }
-  async writeDocument(id: string, input: DocumentWrite, caller?: AgentCaller) {
-    this.assertMutableWorkspaceDocumentPath(input.path, 'edit');
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      await this.assertDocumentAvailable(record);
-      if (caller && !this.isWorkspaceCaller(record, caller))
-        throw new Error(
-          'Only a conversation in this main task workspace can write workspace documents.'
-        );
-      const documents = this.documentService();
-      if (!documents.write) throw new Error('Workspace document writes are unavailable.');
-      const result = await documents.write(record, input);
-      this.deps.emit({
-        coordinatorId: record.id,
-        projectId: record.projectId,
-        taskId: this.runtimeTaskId(record),
-      });
-      return result;
-    });
-  }
-  async documentPushOptions(id: string) {
-    const documents = this.documentService();
-    if (!documents.pushTargets)
-      throw new Error('Workspace document push configuration is unavailable.');
-    return documents.pushTargets(await this.documentRecord(id));
-  }
-  async configureDocumentPush(id: string, remote: string | null, expectedFingerprint?: string) {
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      await this.deps.assertProjectAvailable(record.projectId);
-      if (remote === null) record.documentPushTarget = undefined;
-      else {
-        await this.assertDocumentAvailable(record);
-        const documents = this.documentService();
-        if (!documents.pushTarget)
-          throw new Error('Workspace document push configuration is unavailable.');
-        const target = await documents.pushTarget(record, remote);
-        if (target.fingerprint !== expectedFingerprint)
-          throw new Error(
-            'The document destination changed. Refresh the remote list before saving.'
-          );
-        record.documentPushTarget = target;
-      }
-      await this.save(record);
-      return record;
-    });
-  }
-  async prepareDocumentPush(id: string, expectedRevision: string, expectedFingerprint: string) {
-    return this.locks.runExclusive(id, async () => {
-      const record = await this.get(id);
-      await this.assertDocumentAvailable(record);
-      const documents = this.documentService();
-      if (!documents.preparePush) throw new Error('Workspace document push is unavailable.');
-      if (record.documentPushTarget?.fingerprint !== expectedFingerprint)
-        throw new Error(
-          'The document push target changed. Review the saved remote before pushing.'
-        );
-      return documents.preparePush(record, expectedRevision);
-    });
-  }
-  async commitDocuments(id: string, input: DocumentCommit) {
-    for (const path of input.paths) this.assertMutableWorkspaceDocumentPath(path, 'commit');
-    return this.locks.runExclusive(id, async () => {
-      const documents = this.documentService();
-      if (!documents.commit) throw new Error('Workspace document commits are unavailable.');
-      const record = await this.get(id);
-      await this.assertDocumentAvailable(record);
-      if (!record.documentStorage && !record.legacyRuntime?.params)
-        throw new Error('Set up the workspace document storage before committing.');
-      return documents.commit(record, input);
-    });
-  }
-  async readDocument(id: string, path: string, revision?: string, caller?: AgentCaller) {
-    if (caller) {
-      const records = await this.accessRecords(caller);
-      const principal = coordinatorPrincipal(caller, records);
-      if (principal.kind === 'worker') {
-        const snapshots = (principal.assignment.documents ?? []).filter(
-          (doc) =>
-            doc.coordinatorId === id &&
-            doc.path === path &&
-            (!revision || doc.revision === revision)
-        );
-        if (snapshots.length > 1)
-          throw new Error('Choose the explicit version of this task document.');
-        if (snapshots.length === 1) return snapshots[0];
-      }
-    }
-    const documents = this.documentService();
-    const record = await this.get(id);
-    if (
-      caller &&
-      !(await this.mayAccessTask(
-        caller,
-        { id: this.runtimeTaskId(record) ?? `workspace:${record.id}`, projectId: record.projectId },
-        'read'
-      ))
-    )
-      throw new Error('Workspace document permission denied.');
-    await this.deps.assertProjectAvailable(record.projectId);
-    // Reading cannot allocate or start a main task workspace on behalf of a worker.
-    return documents.read(record, path, revision);
-  }
-
-  private assertMutableWorkspaceDocumentPath(path: string, action: string): void {
-    if (path.toLocaleLowerCase() !== 'agents.md') return;
-    throw new Error(
-      `protected-workspace-system-file: cannot ${action} AGENTS.md. Change the workspace settings or use the protected context viewer instead.`
-    );
   }
   async update(
     id: string,
@@ -1969,7 +1565,6 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     const runtimeTaskIds = [
       ...(record.legacyRuntime ? [record.legacyRuntime.taskId] : []),
       ...Object.values(record.agentRuns).map((run) => run.taskId),
-      ...(record.documentStorage ? [record.documentStorage.taskId] : []),
     ].filter((taskId, index, all) => all.indexOf(taskId) === index);
     const runtimeTasks = (
       await Promise.all(runtimeTaskIds.map((taskId) => this.deps.getTask(taskId)))
@@ -2028,7 +1623,6 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       const runtimeTaskIds = [
         ...(record.legacyRuntime ? [record.legacyRuntime.taskId] : []),
         ...Object.values(record.agentRuns).map((run) => run.taskId),
-        ...(record.documentStorage ? [record.documentStorage.taskId] : []),
       ].filter((taskId, index, all) => all.indexOf(taskId) === index);
       for (const taskId of runtimeTaskIds) {
         const task = await this.deps.getTask(taskId);
@@ -2192,22 +1786,11 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
       record.legacyRuntime?.conversationId ??
       record.inboxConversationId ??
       `workspace-inbox:${record.id}`;
-    const isWorkspaceTask = this.workspaceTaskIds(record).has(taskId);
     return {
       coordinatorId: record.id,
       mainTaskId,
       mainConversationId,
       assignment: record.tasks[taskId] ?? null,
-      ...(isWorkspaceTask &&
-        record.documentPushTarget && { documentPushTarget: record.documentPushTarget }),
-      ...(isWorkspaceTask &&
-        record.documentStorage && {
-          documentStorage: {
-            projectId: record.documentStorage.projectId,
-            taskId: record.documentStorage.taskId,
-            state: record.documentStorage.state,
-          },
-        }),
     };
   }
   private async accessRecords(caller: AgentCaller, targetTaskId?: string): Promise<Coordinator[]> {
@@ -2263,11 +1846,9 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
     params: CreateTaskParams,
     grantedProjectIds: string[] = [],
     dependsOn: string[] = [],
-    documentRefs: ManagementDocumentReference[] = [],
     optimizationRunId?: string,
     requestId?: string
   ): Promise<void> {
-    const refs = documentReferencesSchema.parse(documentRefs);
     await this.assertDelegationGrants(caller, grantedProjectIds);
     await this.ownership.runExclusive('ownership', async () => {
       const records = await this.accessRecords(caller, params.id);
@@ -2275,10 +1856,8 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         (entry) => this.isWorkspaceCaller(entry, caller) || entry.tasks[caller.taskId]
       );
       if (!record) {
-        if (dependsOn.length || refs.length)
-          throw new Error(
-            'Task dependencies and documents require a responsible main task workspace.'
-          );
+        if (dependsOn.length)
+          throw new Error('Task dependencies require a responsible main task workspace.');
         return;
       }
       const owner = records.find((entry) => entry.tasks[params.id]);
@@ -2305,36 +1884,12 @@ Frozen workspace documents: ${JSON.stringify(assignment.documents ?? [])}. Use t
         )
           throw new Error('Worker project grants exceed the caller permissions.');
         await this.validateDependencies(caller, params.id, dependsOn, records);
-        const documents: ManagementDocument[] = [];
-        const seen = new Set<string>();
-        const savedVersions = new Set<string>();
-        for (const ref of refs) {
-          const source = ref.coordinatorId ?? latest.id;
-          const key = JSON.stringify([source, ref.path, ref.revision]);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const document = await this.readDocument(source, ref.path, ref.revision, caller);
-          const version = JSON.stringify([
-            document.coordinatorId,
-            document.path,
-            document.revision,
-          ]);
-          if (savedVersions.has(version)) continue;
-          savedVersions.add(version);
-          documents.push(document);
-        }
-        if (
-          documents.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content, 'utf8'), 0) >
-          2 * 1024 * 1024
-        )
-          throw new Error('Choose workspace documents totaling no more than 2 MiB for this task.');
         latest.tasks[params.id] = {
           taskId: params.id,
           projectId: params.projectId,
           name: params.taskConfig.name,
           state: dependsOn.length ? 'blocked' : 'assigned',
           dependsOn: [...new Set(dependsOn)],
-          ...(documents.length && { documents }),
           taskCreated: false,
           createdAt: Date.now(),
           ...(dependsOn.length && { blockedReason: 'Waiting for dependency review.' }),

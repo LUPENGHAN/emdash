@@ -11,7 +11,9 @@ function isWorkspaceTask(record: Coordinator, taskId: string): boolean {
     record.taskId === taskId ||
     taskId === `workspace:${record.id}` ||
     record.legacyRuntime?.taskId === taskId ||
-    Object.values(record.agentRuns).some((run) => run.taskId === taskId)
+    Object.values(record.agentRuns).some(
+      (run) => run.owner.kind === 'conversation' && run.taskId === taskId
+    )
   );
 }
 

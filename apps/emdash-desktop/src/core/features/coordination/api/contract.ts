@@ -2,17 +2,6 @@ import { defineContract, eventStream, procedure } from '@emdash/wire/rpc';
 import { z } from 'zod';
 import { delegationStatusSchema } from '@core/features/agent-control/api/delegations';
 import {
-  documentCommitSchema,
-  documentWriteSchema,
-  documentMigrationInputSchema,
-  documentPushOptionsSchema,
-  documentPushPlanSchema,
-  documentPathSchema,
-  documentRevisionSchema,
-  documentWorkspaceSchema,
-  managementDocumentSchema,
-} from './documents';
-import {
   livePromotionSchema,
   optimizationRiskSchema,
   optimizationRunSchema,
@@ -88,30 +77,6 @@ export const coordinationContract = defineContract({
     input: z.object({ id: z.string() }),
     output: workspaceAgentFileContentSchema,
   }),
-  cancelDocumentStorageSetup: procedure({
-    input: z.object({ id: z.string(), taskId: z.string() }),
-    output: z.custom<Coordinator>(),
-  }),
-  prepareDocumentMigration: procedure({
-    input: documentMigrationInputSchema.extend({ id: z.string() }),
-    output: z.custom<Coordinator>(),
-  }),
-  runDocumentMigration: procedure({
-    input: z.object({ id: z.string(), migrationId: z.string() }),
-    output: z.custom<Coordinator>(),
-  }),
-  cancelDocumentMigration: procedure({
-    input: z.object({ id: z.string(), migrationId: z.string() }),
-    output: z.custom<Coordinator>(),
-  }),
-  writeDocument: procedure({
-    input: documentWriteSchema.extend({ id: z.string() }),
-    output: managementDocumentSchema,
-  }),
-  createDocumentStorage: procedure({
-    input: z.object({ id: z.string(), projectId: z.string() }),
-    output: z.custom<Coordinator>(),
-  }),
   delegationStatus: procedure({
     input: z.object({ id: z.string(), taskId: z.string() }),
     output: delegationStatusSchema.nullable(),
@@ -119,49 +84,6 @@ export const coordinationContract = defineContract({
   retryTask: procedure({
     input: z.object({ id: z.string(), taskId: z.string() }),
     output: z.void(),
-  }),
-  documentPushOptions: procedure({
-    input: z.object({ id: z.string() }),
-    output: documentPushOptionsSchema,
-  }),
-  configureDocumentPush: procedure({
-    input: z.object({
-      id: z.string(),
-      remote: z.string().min(1).nullable(),
-      expectedFingerprint: z
-        .string()
-        .regex(/^[a-f0-9]{64}$/)
-        .optional(),
-    }),
-    output: z.custom<Coordinator>(),
-  }),
-  prepareDocumentPush: procedure({
-    input: z.object({
-      id: z.string(),
-      expectedRevision: documentCommitSchema.shape.expectedRevision,
-      expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-    }),
-    output: documentPushPlanSchema,
-  }),
-  commitDocuments: procedure({
-    input: documentCommitSchema.extend({ id: z.string() }),
-    output: z.object({ hash: z.string() }),
-  }),
-  documentWorkspace: procedure({
-    input: z.object({ id: z.string() }),
-    output: documentWorkspaceSchema,
-  }),
-  createDocument: procedure({
-    input: z.object({ id: z.string(), path: documentPathSchema }),
-    output: documentWorkspaceSchema,
-  }),
-  readDocument: procedure({
-    input: z.object({
-      id: z.string(),
-      path: documentPathSchema,
-      revision: documentRevisionSchema.optional(),
-    }),
-    output: managementDocumentSchema,
   }),
   cancelPendingTask: procedure({
     input: z.object({ id: z.string(), taskId: z.string() }),

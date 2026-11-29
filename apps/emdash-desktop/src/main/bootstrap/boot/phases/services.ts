@@ -9,7 +9,6 @@ import {
   LOCAL_HOST_REF,
   type HostRef,
 } from '@emdash/core/primitives/host/api';
-import { hostFileRef } from '@emdash/core/primitives/path/api';
 import { integrationPluginRegistry } from '@emdash/plugins/integrations';
 import { pullRequestsPluginRegistry } from '@emdash/plugins/pull-requests';
 import { secret } from '@emdash/shared';
@@ -84,11 +83,11 @@ import {
 import { createUsageStatsService } from '@core/features/conversations/node/usage-stats/usage-stats-service';
 import { MAIN_AGENT_HOST_PROJECT_ID } from '@core/features/coordination/api/main-agent-host';
 import type { Coordinator } from '@core/features/coordination/api/types';
-import { CoordinatorDocuments } from '@core/features/coordination/node/coordinator-documents';
 import { CoordinatorService } from '@core/features/coordination/node/coordinator-service';
 import { coordinationEvents } from '@core/features/coordination/node/event-host';
 import { createSelectionResolver } from '@core/features/coordination/node/selection-resolver';
 import { WorkspaceAgentFiles } from '@core/features/coordination/node/workspace-agent-files';
+import { submitMarkdownAnnotationResults } from '@core/features/editor/node/markdown-annotation-results';
 import {
   createGitCredentialsService,
   type GitCredentialsService,
@@ -199,7 +198,7 @@ import {
 } from '@core/features/repository/api/node/pull-request-routing';
 import { repositoryRouter } from '@core/features/repository/api/node/repository-router';
 import { createGitLabRepositoryService } from '@core/features/repository/node/gitlab-repository-service';
-import type { ProjectRequirements } from '@core/features/requirements/api/types';
+import { GLOBAL_TODO_LIST, type ProjectRequirements } from '@core/features/requirements/api/types';
 import { requirementsEvents } from '@core/features/requirements/node/event-host';
 import { RequirementsService } from '@core/features/requirements/node/requirements-service';
 import { createSearchService } from '@core/features/search/node/search-service';
@@ -227,7 +226,6 @@ import { createWorkspaceDeletionSweepKind } from '@core/features/workspaces/node
 import { WorkspaceRegistryBackfillService } from '@core/features/workspaces/node/sync/workspace-registry-backfill';
 import { WorkspaceRegistrySyncService } from '@core/features/workspaces/node/sync/workspace-registry-sync-service';
 import { getLiveSourceRepositoryPath } from '@core/primitives/app-identity/node/live-source-repository';
-import { hostPathFromNative } from '@core/primitives/desktop-runtime/api';
 import { startPeriodicSweep } from '@core/primitives/periodic-sweep/node/periodic-sweep';
 import { DEFAULT_AGENT_GIT_CREDENTIALS } from '@core/primitives/project-settings/api';
 import { projectHostRef } from '@core/primitives/projects/api';
@@ -717,7 +715,7 @@ export async function bootServices(
     deactivateWorkspaceParticipants: (identity) =>
       deactivateWorkspaceParticipants(lifecycleParticipants, identity),
   });
-  // Each project's requirements list, one KV row per project; agents add to it over MCP.
+  // Requirements have one KV row per project. The global list has its own app-level key.
   const requirementsService = new RequirementsService({
     store: new AppDbKeyValueStore<Record<string, ProjectRequirements>>(db, 'requirements', log),
     emit: (event) => requirementsEvents.emit(undefined, event),
@@ -733,6 +731,73 @@ export async function bootServices(
     background?: BackgroundAgentControl;
     pullRequests?: TaskPullRequestService;
   } = {};
+  const linkedRepositoryContext = async (
+    record: Coordinator,
+    projectId: string,
+    workerTaskId?: string
+  ) => {
+    const project = await getProjectById(db, projectId);
+    if (!project || project.archivedAt) return { projectId, unavailable: true };
+    const attached = projectManager.requireAttached(projectId);
+    const defaultBranch =
+      attached.success && attached.data.hasRepository
+        ? ((
+            await resolveProjectEffectiveSettings({
+              settings: attached.data.settings,
+              repoFacts: attached.data.repoFacts,
+              projectId,
+            })
+          ).defaultBranch.value ?? project.baseRef)
+        : project.baseRef;
+    const remotes =
+      attached.success && attached.data.hasRepository
+        ? (
+            await attached.data.git.repository.model
+              .state(attached.data.repository, 'remotes')
+              .snapshot()
+          ).data.remotes.map((remote) => remote.name)
+        : null;
+    const assigned = Object.values(record.tasks).filter((task) => task.projectId === projectId);
+    const worktrees = await Promise.all(
+      assigned
+        .filter(({ taskId }) => !workerTaskId || taskId === workerTaskId)
+        .map(async ({ taskId, name }) => {
+          const [task] = await db
+            .select({ workspaceId: tasks.workspaceId })
+            .from(tasks)
+            .where(
+              and(
+                eq(tasks.id, taskId),
+                eq(tasks.projectId, projectId),
+                isNull(tasks.deletedAt),
+                isNull(tasks.archivedAt)
+              )
+            )
+            .limit(1);
+          const workspace = task?.workspaceId
+            ? await workspaceIdentity.resolve(task.workspaceId)
+            : null;
+          return workspace ? { taskId, name, path: workspace.path } : null;
+        })
+    );
+    return {
+      projectId,
+      name: project.name,
+      path: project.path,
+      host: project.type,
+      defaultBranch,
+      remotes,
+      worktrees: worktrees.filter((entry) => entry !== null),
+      association: Object.values(record.projectImports ?? {}).some(
+        (entry) => entry.projectId === projectId
+      )
+        ? 'workspace-import'
+        : assigned.length
+          ? 'workspace-task'
+          : 'workspace-link',
+      access: 'metadata; write and delegation require separate authorization',
+    };
+  };
   const projectImportControllers = new Map<string, AbortController>();
   const taskDelegation: { service?: TaskDelegationService } = {};
   const assertActiveAgentCaller = async (caller: AgentCaller) => {
@@ -788,6 +853,11 @@ export async function bootServices(
       },
     },
     backend: async (caller, action) => {
+      if (action.kind === 'submit_markdown_annotation_results') {
+        await assertActiveAgentCaller(caller);
+        submitMarkdownAnnotationResults(db, caller, action.batchId, action.results);
+        return { text: '标注结果已保存，等待用户审阅。没有修改文件。' };
+      }
       if (action.kind === 'create_pull_request' || action.kind === 'retry_pull_request') {
         const service = coordinationRuntime.pullRequests;
         if (!service) throw new Error('Task PR creation is starting.');
@@ -819,7 +889,12 @@ export async function bootServices(
         const service = coordinationRuntime.service;
         if (!service) throw new Error('Main task workspace coordination is starting.');
         const main = await service.getByTask(caller.taskId);
-        if (!main)
+        if (
+          !main ||
+          main.deletedAt ||
+          main.projectId !== caller.projectId ||
+          main.tasks[caller.taskId]
+        )
           throw new Error('Only a main task workspace conversation can read this context.');
         const projectIds: string[] = [];
         for (const projectId of main.projectIds) {
@@ -830,6 +905,7 @@ export async function bootServices(
             project: await getProjectById(db, projectId),
             requirements: await requirementsService.list(projectId),
             decisions: await memoryService.list({ kind: 'project', projectId }),
+            repository: await linkedRepositoryContext(main, projectId),
           }))
         );
         return {
@@ -847,12 +923,14 @@ export async function bootServices(
               completionReport: main.completionReport,
               projectImports: Object.values(main.projectImports ?? {}),
             },
-            projects: projects.map(({ project, requirements, decisions }, index) => ({
+            projects: projects.map(({ project, requirements, decisions, repository }, index) => ({
               id: projectIds[index],
               name: project?.name ?? projectIds[index],
               requirements,
               decisions,
+              repository,
             })),
+            globalTodos: await requirementsService.list(GLOBAL_TODO_LIST),
             globalMemory: await memoryService.list({ kind: 'global' }),
           }),
         };
@@ -998,8 +1076,6 @@ export async function bootServices(
       }
       if (
         [
-          'read_management_document',
-          'write_management_document',
           'submit_task_result',
           'acknowledge_task_results',
           'review_task_result',
@@ -1088,31 +1164,6 @@ export async function bootServices(
                         ? await service.checkpoint(main.id, action.requestId, action.title)
                         : await service.setLifecycleState(main.id, action.action, action.note);
         return { text: JSON.stringify(record) };
-      }
-      if (
-        action.kind === 'read_management_document' ||
-        action.kind === 'write_management_document'
-      ) {
-        const service = coordinationRuntime.service;
-        if (!service) throw new Error('Main task workspace coordination is starting.');
-        const id =
-          action.coordinatorId ?? (await service.getTaskCoordination(caller.taskId))?.coordinatorId;
-        if (!id) throw new Error('Choose a main task workspace document source.');
-        return {
-          text: JSON.stringify(
-            action.kind === 'write_management_document'
-              ? await service.writeDocument(
-                  id,
-                  {
-                    path: action.path,
-                    content: action.content,
-                    expectedRevision: action.expectedRevision,
-                  },
-                  caller
-                )
-              : await service.readDocument(id, action.path, action.revision, caller)
-          ),
-        };
       }
       if (action.kind === 'cancel_pending_task') {
         if (!coordinationRuntime.service)
@@ -1575,7 +1626,6 @@ export async function bootServices(
         params,
         request.projectGrants,
         request.dependsOn,
-        request.documentRefs,
         request.optimizationRunId,
         request.requestId
       );
@@ -1762,6 +1812,7 @@ export async function bootServices(
   );
   const coordinatorService = new CoordinatorService({
     agentFiles: workspaceAgentFiles,
+    linkedRepositoryContext,
     delegations: {
       status: async (taskId) => {
         if (!taskDelegation.service) throw new Error('Task delegation is still starting.');
@@ -1772,36 +1823,6 @@ export async function bootServices(
         return taskDelegation.service.retry(caller, taskId);
       },
     },
-    documents: new CoordinatorDocuments(async (record, options) => {
-      const source = record.documentStorage ?? record;
-      const storageProject = await getProjectById(db, source.projectId);
-      if (!storageProject || (storageProject.archivedAt && !options?.migrationSource))
-        throw new Error(
-          'The document storage project is unavailable or archived. Its binding is preserved.'
-        );
-      const [task] = await db
-        .select()
-        .from(tasks)
-        .where(
-          and(
-            eq(tasks.id, source.taskId),
-            eq(tasks.projectId, source.projectId),
-            isNull(tasks.deletedAt)
-          )
-        )
-        .limit(1);
-      if (!task?.workspaceId) throw new Error('The workspace document checkout is unavailable.');
-      const identity = await workspaceIdentity.resolve(task.workspaceId);
-      if (!identity) throw new Error('The workspace document host is unavailable.');
-      const runtime = await runtimes.client(identity.host);
-      if (!runtime.success)
-        throw new Error(`The workspace document host is unavailable: ${runtime.error.type}`);
-      return {
-        workspaceId: task.workspaceId,
-        root: hostFileRef(identity.host, hostPathFromNative(identity.path)),
-        runtime: runtime.data,
-      };
-    }),
     onSchedulingChange: scheduleDelegations,
     store: new AppDbKeyValueStore<Record<string, Coordinator>>(db, 'coordinators'),
     taskDeletion: {
@@ -2544,21 +2565,6 @@ export async function bootServices(
     beforeDelete: async (projectId) => {
       if (projectId === MAIN_AGENT_HOST_PROJECT_ID)
         throw new Error('Emdash 内部主任务资料库不能删除；如有损坏，应用会自动修复。');
-      const references = await coordinatorService.documentStorageReferences(projectId);
-      const names: string[] = [];
-      for (const reference of references) {
-        const owner = await getProjectById(db, reference.projectId);
-        if (owner)
-          names.push(
-            ['Main agent', 'Main Agent', '主 Agent'].includes(reference.name)
-              ? owner.name
-              : reference.name
-          );
-      }
-      if (names.length)
-        throw new Error(
-          `This project stores workspace documents or a pending migration for: ${[...new Set(names)].join(', ')}. Move those documents or cancel the pending setup before deleting this project. Archiving preserves the files.`
-        );
     },
     db,
     runtimes,

@@ -1,1 +1,1 @@
-export type SidebarTab = 'conversations' | 'changes' | 'files';
+export type SidebarTab = 'conversations' | 'changes' | 'files' | 'overview';

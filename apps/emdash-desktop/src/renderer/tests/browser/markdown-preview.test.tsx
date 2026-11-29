@@ -5,6 +5,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { setMarkdownPreviewTheme } from '@core/features/editor/browser/renderers/markdown-preview-theme';
 import { MarkdownDocumentPreview } from '@core/features/editor/browser/renderers/markdown-renderer';
 import {
   importMarkdownImages,
@@ -84,6 +85,8 @@ describe('Markdown preview and image import', () => {
     fileClient.exists.mockReset();
     fileClient.createDirectory.mockReset();
     fileClient.upload.mockReset();
+    localStorage.removeItem('emdash.markdown-preview-theme-v2');
+    document.documentElement.classList.add('emlight');
   });
 
   afterEach(async () => {
@@ -91,6 +94,7 @@ describe('Markdown preview and image import', () => {
     detachKeybindings();
     pane.dispose();
     host.remove();
+    document.documentElement.classList.remove('emlight');
   });
 
   async function renderPreview(content: string, documentKey = 'diff:guide') {
@@ -122,11 +126,34 @@ describe('Markdown preview and image import', () => {
       );
     });
 
-    const article = host.querySelector('.mx-auto.max-w-3xl');
+    const article = host.querySelector('.markdown-document--catppuccin');
     expect(article).not.toBeNull();
     expect(host.querySelector('[role="region"][aria-label="Markdown 预览"]')).not.toBeNull();
     const imageRef = mocks.readImageFile.mock.calls[0]?.[0];
     expect(imageRef.path.segments.join('/')).toBe('workspace/docs/guide.assets/example.png');
+  });
+
+  it('updates the rendered reading theme and persists the choice', async () => {
+    await renderPreview('# 文档标题\n\n正文');
+    expect(host.querySelector('.markdown-document--catppuccin')).not.toBeNull();
+
+    await act(async () => setMarkdownPreviewTheme('one-dark'));
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('.markdown-document--one-dark')).not.toBeNull();
+    });
+    expect(localStorage.getItem('emdash.markdown-preview-theme-v2')).toBe('one-dark');
+  });
+
+  it('uses distinct colors for heading levels and heavier strong text', async () => {
+    await renderPreview('# 一级\n\n## 二级\n\n### 三级\n\n正文中的 **重点**');
+
+    const headings = [...host.querySelectorAll('h1, h2, h3')];
+    const headingColors = headings.map((heading) => getComputedStyle(heading).color);
+    const strong = host.querySelector('strong');
+
+    expect(new Set(headingColors).size).toBe(3);
+    expect(Number(getComputedStyle(strong!).fontWeight)).toBeGreaterThanOrEqual(700);
   });
 
   it('finds rendered text from the pane shortcut, jumps to the next match, and clears on Escape', async () => {

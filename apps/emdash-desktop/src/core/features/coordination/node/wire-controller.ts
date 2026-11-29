@@ -16,24 +16,8 @@ export function createCoordinationWireController(service: CoordinatorService) {
     restartAgentRun: ({ id, runId, requestId }) => service.restartAgentRun(id, runId, requestId),
     getWorkspaceAgentFile: ({ id }) => service.getWorkspaceAgentFile(id),
     regenerateWorkspaceAgentFile: ({ id }) => service.regenerateWorkspaceAgentFile(id),
-    cancelDocumentStorageSetup: ({ id, taskId }) => service.cancelDocumentStorageSetup(id, taskId),
-    prepareDocumentMigration: ({ id, ...input }) => service.prepareDocumentMigration(id, input),
-    runDocumentMigration: ({ id, migrationId }) => service.runDocumentMigration(id, migrationId),
-    cancelDocumentMigration: ({ id, migrationId }) =>
-      service.cancelDocumentMigration(id, migrationId),
-    writeDocument: ({ id, ...input }) => service.writeDocument(id, input),
-    createDocumentStorage: ({ id, projectId }) => service.createDocumentStorage(id, projectId),
     delegationStatus: ({ id, taskId }) => service.delegationStatus(id, taskId),
     retryTask: ({ id, taskId }) => service.retryTask(id, taskId),
-    documentPushOptions: ({ id }) => service.documentPushOptions(id),
-    configureDocumentPush: ({ id, remote, expectedFingerprint }) =>
-      service.configureDocumentPush(id, remote, expectedFingerprint),
-    prepareDocumentPush: ({ id, expectedRevision, expectedFingerprint }) =>
-      service.prepareDocumentPush(id, expectedRevision, expectedFingerprint),
-    commitDocuments: ({ id, ...input }) => service.commitDocuments(id, input),
-    documentWorkspace: ({ id }) => service.documentWorkspace(id),
-    createDocument: ({ id, path }) => service.createDocument(id, path),
-    readDocument: ({ id, path, revision }) => service.readDocument(id, path, revision),
     cancelPendingTask: ({ id, taskId }) => service.cancelPendingTask(id, taskId),
     inspectTask: ({ id, taskId }) => service.inspectTask(id, taskId),
     takeOverTask: ({ id, taskId, expectedOwner }) =>

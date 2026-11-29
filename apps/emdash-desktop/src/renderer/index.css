@@ -1091,3 +1091,313 @@
     pointer-events: auto !important;
   }
 }
+
+/* Markdown annotation marks: Monaco decorations and preview <mark>. */
+.md-annotation-inline {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.md-annotation-inline.md-annotation-draft {
+  background: rgba(217, 119, 6, 0.14);
+  text-decoration-color: rgb(217, 119, 6);
+}
+
+.md-annotation-inline.md-annotation-sending,
+.md-annotation-inline.md-annotation-sent {
+  background: rgba(37, 99, 235, 0.12);
+  text-decoration-color: rgb(37, 99, 235);
+}
+
+.md-annotation-inline.md-annotation-conflict {
+  background: rgba(220, 38, 38, 0.12);
+  text-decoration-color: rgb(220, 38, 38);
+  text-decoration-style: dashed;
+}
+
+.md-annotation-glyph {
+  position: relative;
+  cursor: pointer;
+}
+
+.md-annotation-glyph::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgb(217, 119, 6);
+  transform: translate(-50%, -50%);
+}
+
+.md-annotation-glyph.md-annotation-sent::after,
+.md-annotation-glyph.md-annotation-sending::after {
+  background: rgb(37, 99, 235);
+}
+
+.md-annotation-glyph.md-annotation-conflict::after {
+  background: rgb(220, 38, 38);
+}
+
+.markdown-annotation-mark {
+  background: rgba(217, 119, 6, 0.14);
+  border-bottom: 1px solid rgb(217, 119, 6);
+  color: inherit;
+  cursor: pointer;
+}
+
+.markdown-annotation-mark[data-annotation-status='sent'],
+.markdown-annotation-mark[data-annotation-status='sending'] {
+  background: rgba(37, 99, 235, 0.12);
+  border-bottom-color: rgb(37, 99, 235);
+}
+
+.markdown-annotation-mark[data-annotation-status='conflict'] {
+  background: rgba(220, 38, 38, 0.12);
+  border-bottom: 1px dashed rgb(220, 38, 38);
+}
+
+/* Markdown file preview reading themes. Colorful themes assign a distinct semantic
+   color to each heading level and inline emphasis while following the app appearance. */
+.markdown-document {
+  color: var(--foreground);
+  text-wrap: pretty;
+}
+
+.markdown-document--emdash {
+  max-width: 48rem;
+}
+
+.markdown-document:is(
+  .markdown-document--catppuccin,
+  .markdown-document--one-dark,
+  .markdown-document--dracula
+) {
+  max-width: 52rem;
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  :is(p, ul, ol, blockquote, table) {
+  font-size: 1rem;
+  line-height: 1.75;
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  h1 {
+  margin-block: 0 1.5rem;
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  color: var(--md-h1);
+  border-bottom-color: color-mix(in oklab, var(--md-h1) 35%, transparent);
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  h2 {
+  margin-block: 2rem 1rem;
+  font-size: 1.5rem;
+  font-weight: 750;
+  line-height: 1.3;
+  color: var(--md-h2);
+  border-bottom-color: color-mix(in oklab, var(--md-h2) 30%, transparent);
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  h3 {
+  margin-block: 1.5rem 0.75rem;
+  font-size: 1.25rem;
+  font-weight: 750;
+  color: var(--md-h3);
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  :is(h4, h5, h6) {
+  font-weight: 700;
+  color: var(--md-h4);
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  strong {
+  color: var(--md-strong);
+  font-weight: 800;
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  em {
+  color: var(--md-emphasis);
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  a {
+  color: var(--md-link);
+  text-decoration-color: color-mix(in oklab, var(--md-link) 50%, transparent);
+  text-underline-offset: 0.18em;
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  :not(pre)
+  > code {
+  color: var(--md-code);
+  background: color-mix(in oklab, var(--md-code) 12%, transparent);
+  border-color: color-mix(in oklab, var(--md-code) 24%, transparent);
+  font-weight: 650;
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  blockquote {
+  color: var(--md-quote);
+  border-left-color: var(--md-quote);
+}
+
+.markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  )
+  li::marker {
+  color: var(--md-marker);
+  font-weight: 700;
+}
+
+.emlight .markdown-document--catppuccin {
+  --md-h1: #8839ef;
+  --md-h2: #d20f39;
+  --md-h3: #1e66f5;
+  --md-h4: #13747a;
+  --md-strong: #7134b5;
+  --md-emphasis: #9a5200;
+  --md-link: #005bc4;
+  --md-code: #b51d55;
+  --md-quote: #536276;
+  --md-marker: #a22b75;
+}
+
+.emdark .markdown-document--catppuccin {
+  --md-h1: #cba6f7;
+  --md-h2: #f38ba8;
+  --md-h3: #89b4fa;
+  --md-h4: #94e2d5;
+  --md-strong: #fab387;
+  --md-emphasis: #f9e2af;
+  --md-link: #89dceb;
+  --md-code: #f5c2e7;
+  --md-quote: #a6adc8;
+  --md-marker: #f5c2e7;
+}
+
+.emlight .markdown-document--one-dark {
+  --md-h1: #925000;
+  --md-h2: #b4233c;
+  --md-h3: #135d9e;
+  --md-h4: #7040a0;
+  --md-strong: #7a4600;
+  --md-emphasis: #587000;
+  --md-link: #006b78;
+  --md-code: #7040a0;
+  --md-quote: #586270;
+  --md-marker: #7040a0;
+}
+
+.emdark .markdown-document--one-dark {
+  --md-h1: #d19a66;
+  --md-h2: #e06c75;
+  --md-h3: #61afef;
+  --md-h4: #c678dd;
+  --md-strong: #e5c07b;
+  --md-emphasis: #98c379;
+  --md-link: #56b6c2;
+  --md-code: #c678dd;
+  --md-quote: #8b919d;
+  --md-marker: #c678dd;
+}
+
+.emlight .markdown-document--dracula {
+  --md-h1: #6f42b8;
+  --md-h2: #b22062;
+  --md-h3: #006b78;
+  --md-h4: #236f36;
+  --md-strong: #a04400;
+  --md-emphasis: #7a6300;
+  --md-link: #006b78;
+  --md-code: #236f36;
+  --md-quote: #526390;
+  --md-marker: #b22062;
+}
+
+.emdark .markdown-document--dracula {
+  --md-h1: #bd93f9;
+  --md-h2: #ff79c6;
+  --md-h3: #8be9fd;
+  --md-h4: #50fa7b;
+  --md-strong: #ffb86c;
+  --md-emphasis: #f1fa8c;
+  --md-link: #8be9fd;
+  --md-code: #50fa7b;
+  --md-quote: #9aa7d8;
+  --md-marker: #ff79c6;
+}
+
+@media (forced-colors: active) {
+  .markdown-document:is(
+    .markdown-document--catppuccin,
+    .markdown-document--one-dark,
+    .markdown-document--dracula
+  ) {
+    --md-h1: CanvasText;
+    --md-h2: CanvasText;
+    --md-h3: CanvasText;
+    --md-h4: CanvasText;
+    --md-strong: CanvasText;
+    --md-emphasis: CanvasText;
+    --md-link: LinkText;
+    --md-code: CanvasText;
+    --md-quote: GrayText;
+    --md-marker: CanvasText;
+  }
+}
