@@ -20,6 +20,8 @@ import { gitRefToString } from '@core/primitives/git/api';
 interface ImageDiffViewProps {
   projectId: string;
   workspaceId: string;
+  workspacePath?: string;
+  sshConnectionId?: string;
   activeFile: ActiveFile;
 }
 
@@ -247,10 +249,15 @@ function PreviewImage({
 export const ImageDiffView = observer(function ImageDiffView({
   projectId,
   workspaceId,
+  workspacePath,
+  sshConnectionId,
   activeFile,
 }: ImageDiffViewProps) {
   const workspace = useWorkspace();
   const git = workspace.get(gitCheckoutStoreToken);
+  const effectiveWorkspacePath = workspacePath ?? workspace.path;
+  const effectiveConnectionId =
+    workspacePath === undefined ? workspace.sshConnectionId : sshConnectionId;
 
   const fileKey = JSON.stringify([
     activeFile.path,
@@ -264,7 +271,11 @@ export const ImageDiffView = observer(function ImageDiffView({
   // (in-place overwrite, re-stage). Pinning to statusRevision reruns the
   // load whenever GitCheckoutStore observes an fs-watch or index event.
   const reactiveRevision =
-    activeFile.group === 'disk' || activeFile.group === 'staged' ? git.statusRevision : 0;
+    activeFile.group === 'disk' || activeFile.group === 'staged'
+      ? workspacePath === undefined
+        ? git.statusRevision
+        : 0
+      : 0;
 
   const placeholder: SideState = { status: 'loading' };
 
@@ -280,8 +291,8 @@ export const ImageDiffView = observer(function ImageDiffView({
     queryFn: () =>
       loadModifiedWithTransientRetry(
         workspaceId,
-        workspace.path,
-        workspace.sshConnectionId,
+        effectiveWorkspacePath,
+        effectiveConnectionId,
         activeFile
       ),
     placeholderData: placeholder,

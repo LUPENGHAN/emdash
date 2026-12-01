@@ -7,7 +7,9 @@ import {
   type GitRefsState,
   type GitRemotesState,
   type GitWorktreesState,
+  type RevisionTreeEntry,
 } from '#runtimes/git/api';
+import type { PortableRelativePath } from '#primitives/path/api';
 import type { RepositoryIdentity } from '#runtimes/git/node/allocation/identity';
 import { toHostAbsolutePath } from '#runtimes/git/node/allocation/paths';
 import { commandFailed, gitFailure } from '#runtimes/git/node/exec/errors';
@@ -61,6 +63,32 @@ export class GitRepository {
   async listWorktrees(): Promise<GitWorktreesState> {
     const { stdout } = await this.exec.exec(['worktree', 'list', '--porcelain']);
     return parseWorktreeList(stdout, toHostAbsolutePath);
+  }
+
+  async listRevisionTree(
+    oid: string,
+    path: PortableRelativePath
+  ): Promise<RevisionTreeEntry[]> {
+    const treeish = path ? `${oid}:${path}` : oid;
+    const { stdout } = await this.exec.execBuffer(['ls-tree', '-z', '-l', treeish]);
+    const entries: RevisionTreeEntry[] = [];
+    for (const record of new TextDecoder().decode(stdout).split('\0')) {
+      if (!record) continue;
+      const match = /^(\d+) (\S+) ([0-9a-fA-F]+)\s+(-|\d+)\t(.+)$/u.exec(record);
+      if (!match) throw new Error(`Unexpected git ls-tree record: ${record}`);
+      const [, mode, objectType, entryOid, rawSize, name] = match;
+      if (!mode || !objectType || !entryOid || !rawSize || !name) continue;
+      const kind =
+        mode === '160000' ? 'submodule' : objectType === 'tree' ? 'tree' : 'blob';
+      entries.push({
+        path: (path ? `${path}/${name}` : name) as PortableRelativePath,
+        name,
+        kind,
+        oid: entryOid,
+        byteSize: rawSize === '-' ? null : Number.parseInt(rawSize, 10),
+      });
+    }
+    return entries;
   }
 
   // -- Remotes and network ----------------------------------------------------------

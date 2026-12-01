@@ -89,6 +89,10 @@ export function createSourceControlWireController(
         withRepositoryRuntime(options, input, (git, mapped) =>
           git.repository.getDefaultBranch(mapped, callOptions(meta))
         ),
+      listRevisionTree: (input, meta) =>
+        withRepositoryRuntime(options, input, (git, mapped) =>
+          git.repository.listRevisionTree(mapped, callOptions(meta))
+        ),
       fetch: job<typeof sourceControlContract.repository.fetch>((input, context) =>
         runRepositoryJob(
           options,

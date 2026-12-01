@@ -23,7 +23,7 @@ interface FileContentToolbarProps {
   onOpenReview?: () => void;
 }
 
-/** Top bar shown on every file tab: file path on the left, Raw/Preview tabs on the right. */
+/** Top bar shown on every file tab: file path on the left, source/rendered tabs on the right. */
 export const FileContentToolbar = observer(function FileContentToolbar({
   tab,
   canToggle,
@@ -49,15 +49,15 @@ export const FileContentToolbar = observer(function FileContentToolbar({
   };
 
   return (
-    <div className="flex h-[41px] shrink-0 items-center justify-between gap-2 border-b border-border bg-(--em-surface) px-2">
+    <div className="flex min-h-[41px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-(--em-surface) px-2 py-1">
       <span
         className="min-w-0 flex-1 truncate text-xs text-foreground-passive"
         title={tab.displayPath}
       >
         {displayPath}
       </span>
-      <div className="flex shrink-0 items-center gap-1">
-        {tab.fileKind === 'markdown' && tab.viewMode === 'preview' ? (
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
+        {tab.fileKind === 'markdown' && tab.viewMode === 'rich' ? (
           <label className="flex items-center gap-1 text-xs text-foreground-muted">
             <Palette className="size-3.5" aria-hidden="true" />
             <span className="sr-only">Markdown 主题</span>
@@ -125,14 +125,20 @@ export const FileContentToolbar = observer(function FileContentToolbar({
             multiple={false}
             value={[tab.viewMode]}
             onValueChange={([value]) => {
-              if (value === 'preview' || value === 'source') tab.setViewMode(value);
+              if (value === 'source') tab.setViewMode(value);
+              if (tab.fileKind === 'markdown' && value === 'rich') tab.setViewMode(value);
+              if (tab.fileKind !== 'markdown' && value === 'preview') tab.setViewMode(value);
             }}
           >
             <ToggleGroup.Item size="sm" value="source" className="text-xs">
               源码
             </ToggleGroup.Item>
-            <ToggleGroup.Item size="sm" value="preview" className="text-xs">
-              预览
+            <ToggleGroup.Item
+              size="sm"
+              value={tab.fileKind === 'markdown' ? 'rich' : 'preview'}
+              className="text-xs"
+            >
+              {tab.fileKind === 'markdown' ? '富文本' : '预览'}
             </ToggleGroup.Item>
           </ToggleGroup.Root>
         )}

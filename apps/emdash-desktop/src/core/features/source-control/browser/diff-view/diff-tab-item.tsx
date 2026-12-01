@@ -33,6 +33,7 @@ export const DiffTabBarItem = observer(function DiffTabBarItem({
   const resource = tab.resource;
   const fileName = resource.path.split('/').pop() ?? 'Untitled';
   const suffix = diffGroupSuffix(resource.diffGroup);
+  const contextLabel = resource.workspaceContext?.label;
 
   return (
     <GenericTabItem
@@ -40,7 +41,7 @@ export const DiffTabBarItem = observer(function DiffTabBarItem({
       host={host}
       ctx={ctx}
       label={fileName}
-      tooltip={`${resource.path} ${suffix}`}
+      tooltip={`${contextLabel ? `${contextLabel} / ` : ''}${resource.path} ${suffix}`}
       preSlot={
         <span className="shrink-0 [&>svg]:h-3 [&>svg]:w-3">
           <FileIcon filename={fileName} />
@@ -49,7 +50,10 @@ export const DiffTabBarItem = observer(function DiffTabBarItem({
       labelSlot={
         <TabTitle isActive={tab.isActive} isPreview={tab.isPreview}>
           {fileName}
-          <span className="ml-1 text-xs text-foreground-muted">{suffix}</span>
+          <span className="ml-1 text-xs text-foreground-muted">
+            {contextLabel ? `${contextLabel} · ` : ''}
+            {suffix}
+          </span>
         </TabTitle>
       }
       statusSlot={
@@ -67,6 +71,7 @@ export function DiffTabBarItemDragPreview({ tab }: { tab: ResolvedTab<DiffTabRes
   const resource = tab.resource;
   const fileName = resource.path.split('/').pop() ?? 'Untitled';
   const suffix = diffGroupSuffix(resource.diffGroup);
+  const contextLabel = resource.workspaceContext?.label;
   return (
     <GenericTabDragPreview
       preSlot={
@@ -74,7 +79,7 @@ export function DiffTabBarItemDragPreview({ tab }: { tab: ResolvedTab<DiffTabRes
           <FileIcon filename={fileName} />
         </span>
       }
-      label={`${fileName} ${suffix}`}
+      label={`${fileName} ${contextLabel ? `${contextLabel} ` : ''}${suffix}`}
     />
   );
 }

@@ -106,6 +106,7 @@ export type {
   FetchJobInput,
   FetchPrForReviewJobInput,
   FetchPrForReviewOptions,
+  RevisionTreeEntry,
 } from '#runtimes/git/api/repository/schemas';
 export {
   checkoutHeadStateSchema,

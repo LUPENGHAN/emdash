@@ -20,9 +20,9 @@ import { readImageFile } from '@core/features/files/api/browser/file-content';
 import { BinaryRenderer } from '../renderers/binary-renderer';
 import { CsvRenderer } from '../renderers/csv-renderer';
 import { ImageRenderer } from '../renderers/image-renderer';
-import { MarkdownEditorRenderer } from '../renderers/markdown-renderer';
 import { SvgRenderer } from '../renderers/svg-renderer';
 import type { ManagedFileKind } from '../renderers/types';
+import { MarkdownRichSurface } from './markdown-rich-editor/markdown-rich-surface';
 
 export interface FileContentTypeDef {
   /** True when the file type supports Monaco source editing. */
@@ -38,7 +38,7 @@ function CsvPreview({ tab }: { tab: FileTabResource }) {
 }
 
 function MarkdownPreview({ tab }: { tab: FileTabResource }) {
-  return <MarkdownEditorRenderer tab={tab} />;
+  return <MarkdownRichSurface tab={tab} />;
 }
 
 function HtmlPreview({ tab }: { tab: FileTabResource }) {

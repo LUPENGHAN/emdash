@@ -37,6 +37,7 @@ function createFakeStore() {
   const handles = observable.map<string, FakeHandle>();
   const state = observable.object({
     status: { kind: 'loading' } as ContentStatus,
+    gitStatus: { kind: 'loading' } as ContentStatus,
     dirty: false,
   });
   const entry = {
@@ -51,7 +52,7 @@ function createFakeStore() {
     conflicted: false,
     saving: false,
     handleFor: (facet: { kind: string }) => handles.get(facet.kind),
-    gitStatus: () => undefined,
+    gitStatus: () => state.gitStatus,
   } as unknown as OpenFileEntry;
 
   const acquired: Array<{ facet: string; released: boolean }> = [];
@@ -76,6 +77,10 @@ function createFakeStore() {
       runInAction(() => {
         state.status = status;
       }),
+    setGitStatus: (status: ContentStatus) =>
+      runInAction(() => {
+        state.gitStatus = status;
+      }),
     setDirty: (dirty: boolean) =>
       runInAction(() => {
         state.dirty = dirty;
@@ -83,6 +88,11 @@ function createFakeStore() {
     provideBufferHandle: () => {
       const handle = new FakeHandle();
       runInAction(() => handles.set('buffer', handle));
+      return handle;
+    },
+    provideGitHandle: () => {
+      const handle = new FakeHandle();
+      runInAction(() => handles.set('git', handle));
       return handle;
     },
   };
@@ -106,6 +116,30 @@ describe('FileTabResource content leases', () => {
 
     resource.dispose();
     expect(fake.acquired.every((r) => r.released)).toBe(true);
+  });
+
+  it('opens repository snapshots through one read-only git facet', () => {
+    const fake = createFakeStore();
+    const snapshot = {
+      ref: { kind: 'commit', sha: 'a'.repeat(40) } as const,
+      label: 'emdash · main / src/index.ts',
+      fileRef: REF,
+    };
+    const resource = new FileTabResource(
+      { path: '/repo/src/index.ts', snapshot },
+      { ref: REF, store: fake.store, snapshot }
+    );
+
+    expect(fake.acquired.map((record) => record.facet)).toEqual(['git']);
+    expect(resource.readOnly).toBe(true);
+    fake.setGitStatus({ kind: 'ready' });
+    const handle = fake.provideGitHandle();
+    handle.setText('snapshot content');
+    expect(resource.contentStatus).toEqual({ kind: 'ready' });
+    expect(resource.bufferText()).toBe('snapshot content');
+
+    resource.dispose();
+    expect(fake.acquired[0]?.released).toBe(true);
   });
 
   it('renders content status and dirty state straight from the store entry', () => {
@@ -228,9 +262,9 @@ describe('FileTabResource content leases', () => {
 });
 
 describe('FileTabResource selections', () => {
-  it('switches previewable files to source and exposes a one-shot selection request', () => {
+  it('switches rich Markdown files to source and exposes a one-shot selection request', () => {
     const resource = new FileTabResource({ path: 'README.md' });
-    expect(resource.viewMode).toBe('preview');
+    expect(resource.viewMode).toBe('rich');
 
     resource.requestSelection({ lineNumber: 8, startColumn: 4, endColumn: 10 });
 

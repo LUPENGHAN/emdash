@@ -1098,7 +1098,7 @@ function HeaderAction({
 const fileTreeNodeCache = new WeakMap<RenderableFileNode, FileTreeNode>();
 const fileTreeListCache = new WeakMap<readonly RenderableFileNode[], readonly FileTreeNode[]>();
 
-function mapFileTreeData(
+export function mapFileTreeData(
   roots: readonly RenderableFileNode[],
   children: Map<string | null, RenderableFileNode[]>
 ): { rootNodes: readonly FileTreeNode[]; childrenById: ChildrenById } {
@@ -1267,3 +1267,5 @@ function isPathWithin(path: string, deletedPath: string, closesDescendants: bool
 function basenameFromPath(path: string): string {
   return normalizeFileTreePath(path).slice(normalizeFileTreePath(path).lastIndexOf('/') + 1);
 }
+
+export { buildFileTreeGitDecorations };

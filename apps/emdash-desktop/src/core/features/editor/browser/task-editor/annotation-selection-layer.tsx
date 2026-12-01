@@ -52,7 +52,7 @@ export const AnnotationSelectionLayer = observer(function AnnotationSelectionLay
   }, [tab.path, tab.viewMode]);
 
   useEffect(() => {
-    if (tab.viewMode !== 'source') return;
+    if (tab.viewMode !== 'source' && tab.viewMode !== 'rich') return;
     return onSelectionChange((snapshot) => {
       if (!snapshot || snapshot.end <= snapshot.start) {
         setPending(null);
@@ -74,11 +74,12 @@ export const AnnotationSelectionLayer = observer(function AnnotationSelectionLay
   }, [onSelectionChange, tab.viewMode]);
 
   useEffect(() => {
-    if (tab.viewMode !== 'preview') return;
+    if (tab.viewMode !== 'preview' && tab.viewMode !== 'rich') return;
     let timer: number | undefined;
     const read = () => {
       const root = previewRoot.current;
       const selection = window.getSelection();
+      if (root?.querySelector('[data-markdown-rich-editor="true"]')) return;
       if (!root || !selection || selection.isCollapsed || selection.rangeCount === 0) {
         setPending(null);
         return;

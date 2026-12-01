@@ -13,6 +13,7 @@ function makeFakeResource(
     diffGroup: 'disk' | 'staged' | 'git' | 'pr';
     prNumber: number;
     tabId: string;
+    workspaceContext: { workspaceId: string };
   }> = {}
 ) {
   const resource = {
@@ -20,6 +21,7 @@ function makeFakeResource(
     diffGroup: opts.diffGroup ?? 'disk',
     prNumber: opts.prNumber,
     tabId: opts.tabId ?? 'tab-1',
+    workspaceContext: opts.workspaceContext,
     closeSelf: vi.fn(),
     transition: vi.fn(),
     onActivate: vi.fn(),
@@ -165,6 +167,25 @@ describe('DiffTabManager: staleness reconcile', () => {
       (session.gitCheckout.unstagedFileChanges as ReturnType<typeof observable.array>).replace([]);
     });
 
+    expect(resource.closeSelf).not.toHaveBeenCalled();
+    manager.dispose();
+  });
+
+  it('does not reconcile a diff owned by a coordinator repository', () => {
+    const resource = makeFakeResource({
+      path: 'src/external.ts',
+      diffGroup: 'disk',
+      workspaceContext: { workspaceId: 'external-workspace' },
+    });
+    manager.acquire(resource as never);
+
+    const session = makeFakeSession(['src/external.ts'], []);
+    manager.bindSession(session as never);
+    runInAction(() => {
+      (session.gitCheckout.unstagedFileChanges as ReturnType<typeof observable.array>).replace([]);
+    });
+
+    expect(resource.transition).not.toHaveBeenCalled();
     expect(resource.closeSelf).not.toHaveBeenCalled();
     manager.dispose();
   });

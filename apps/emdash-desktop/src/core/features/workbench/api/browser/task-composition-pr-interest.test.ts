@@ -113,10 +113,10 @@ describe('TaskComposition PR panel interest', () => {
     expect(h.task.isPrPanelVisible).toBe(false);
   });
 
-  it('treats the document workspace as files-only with no PR panel', () => {
+  it('allows the coordination Changes tab without enabling the task PR panel', () => {
     const h = harness();
     h.taskStore.data.type = 'coordination';
-    expect(h.task.sidebarTab).toBe('files');
+    expect(h.task.sidebarTab).toBe('changes');
     expect(h.task.isPrPanelVisible).toBe(false);
   });
 

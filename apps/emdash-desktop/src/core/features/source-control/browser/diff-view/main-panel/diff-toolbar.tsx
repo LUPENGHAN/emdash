@@ -26,6 +26,7 @@ export const DiffToolbar = observer(function DiffToolbar({ tab }: DiffToolbarPro
   return (
     <div className="flex h-[41px] items-center justify-between gap-2 border-b border-border bg-(--em-surface) px-2">
       <div className="flex items-center gap-3">
+        {tab.workspaceContext && <MicroLabel>{tab.workspaceContext.label}</MicroLabel>}
         {diffSourceLabel && <MicroLabel>{diffSourceLabel}</MicroLabel>}
       </div>
       <div className="flex items-center gap-2">

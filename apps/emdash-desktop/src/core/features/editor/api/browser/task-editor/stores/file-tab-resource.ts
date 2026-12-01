@@ -1,4 +1,5 @@
 import type { HostFileRef } from '@emdash/core/primitives/path/api';
+import type { GitRef } from '@core/primitives/git/api';
 import {
   action,
   makeObservable,
@@ -25,11 +26,21 @@ import type {
 } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
 import type { ManagedFileKind } from '../../../../browser/renderers/types';
 
-/** Whether the file is shown in Monaco (source) or its rendered preview. */
-export type FileViewMode = 'source' | 'preview';
+/** Whether the file is shown as source, a read-only preview, or editable Markdown. */
+export type FileViewMode = 'source' | 'preview' | 'rich';
 
 export interface FilePayload {
   path: string;
+  /** A live disk file hosted outside this task's workspace. */
+  external?: {
+    label: string;
+    fileRef: HostFileRef;
+  };
+  snapshot?: {
+    ref: GitRef;
+    label: string;
+    fileRef: HostFileRef;
+  };
 }
 
 export type FileSelection = Readonly<{
@@ -65,6 +76,8 @@ export interface FileTabResourceOptions {
   displayPath?: string;
   /** False when the file lives outside the workspace root (no tree reveal). */
   inWorkspace?: boolean;
+  /** A repository snapshot opens through the read-only git facet, never disk. */
+  snapshot?: FilePayload['snapshot'];
 }
 
 /**
@@ -81,6 +94,7 @@ export class FileTabResource implements TabResource {
   readonly inWorkspace: boolean;
   readonly fileKind: Exclude<ManagedFileKind, 'too-large'>;
   readonly ref: HostFileRef | null;
+  readonly snapshot: FilePayload['snapshot'];
 
   viewMode: FileViewMode;
   selectionRequest: FileSelectionRequest | null = null;
@@ -102,7 +116,9 @@ export class FileTabResource implements TabResource {
     this.inWorkspace = options.inWorkspace ?? true;
     this.fileKind = fileKind;
     this.ref = options.ref ?? null;
-    this.viewMode = isPreviewableKind(fileKind) ? 'preview' : 'source';
+    this.snapshot = options.snapshot;
+    this.viewMode =
+      fileKind === 'markdown' ? 'rich' : isPreviewableKind(fileKind) ? 'preview' : 'source';
 
     this._store = options.store ?? openFileStore;
     this._handle = options.handle ?? null;
@@ -136,7 +152,7 @@ export class FileTabResource implements TabResource {
 
   /** True for text-backed files whose content lives in OpenFileStore. */
   get usesOpenFileStore(): boolean {
-    return isMonacoBackedKind(this.fileKind);
+    return this.snapshot !== undefined || isMonacoBackedKind(this.fileKind);
   }
 
   /** The shared open-file entry backing this tab, once leases are held. */
@@ -152,6 +168,7 @@ export class FileTabResource implements TabResource {
   get contentStatus(): ContentStatus {
     if (!this.usesOpenFileStore) return READY;
     if (!this.ref) return UNAVAILABLE;
+    if (this.snapshot) return this.entry?.gitStatus(this.snapshot.ref) ?? LOADING;
     return this.entry?.status ?? LOADING;
   }
 
@@ -161,12 +178,13 @@ export class FileTabResource implements TabResource {
   }
 
   get readOnly(): boolean {
-    return this.entry?.readOnly ?? false;
+    return this.snapshot !== undefined || (this.entry?.readOnly ?? false);
   }
 
   /** Current buffer text; touch {@link bufferVersion} first in observers. */
   bufferText(): string {
-    return this.entry?.handleFor(BUFFER)?.getText() ?? '';
+    const facet = this.snapshot ? ({ kind: 'git', ref: this.snapshot.ref } as const) : BUFFER;
+    return this.entry?.handleFor(facet)?.getText() ?? '';
   }
 
   /**
@@ -177,7 +195,9 @@ export class FileTabResource implements TabResource {
   retryLoad(): void {
     if (!this.ref || this.leases.length === 0) return;
     const previous = this.leases;
-    this.leases = [this._store.acquire(this.ref, BUFFER), this._store.acquire(this.ref, DISK)];
+    this.leases = this.snapshot
+      ? [this._store.acquire(this.ref, { kind: 'git', ref: this.snapshot.ref })]
+      : [this._store.acquire(this.ref, BUFFER), this._store.acquire(this.ref, DISK)];
     for (const lease of previous) lease.release();
   }
 
@@ -199,12 +219,15 @@ export class FileTabResource implements TabResource {
   }
 
   private acquireContent(ref: HostFileRef): void {
-    this.leases = [this._store.acquire(ref, BUFFER), this._store.acquire(ref, DISK)];
+    const facet = this.snapshot ? ({ kind: 'git', ref: this.snapshot.ref } as const) : BUFFER;
+    this.leases = this.snapshot
+      ? [this._store.acquire(ref, facet)]
+      : [this._store.acquire(ref, BUFFER), this._store.acquire(ref, DISK)];
     const entry = this.leases[0]!.entry;
     // The buffer handle appears asynchronously (and is replaced on re-key);
     // follow it so bufferVersion tracks content changes across handle swaps.
     this.handleReaction = reaction(
-      () => entry.handleFor(BUFFER),
+      () => entry.handleFor(facet),
       (handle) => {
         this.unsubscribeBufferChange?.();
         this.unsubscribeBufferChange = handle?.onDidChange(() => this.bumpBufferVersion()) ?? null;
@@ -213,6 +236,7 @@ export class FileTabResource implements TabResource {
       { fireImmediately: true }
     );
     // Unsaved changes pin a preview tab so it can't be swept by the next preview.
+    if (this.snapshot) return;
     this.dirtyReaction = reaction(
       () => entry.dirty,
       (dirty) => {

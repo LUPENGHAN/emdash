@@ -88,6 +88,10 @@ const sourceControlRepositoryContract = defineContract({
     repository.getDefaultBranch.input.omit({ repository: true }).extend(projectKeySchema.shape),
     repository.getDefaultBranch.output
   ),
+  listRevisionTree: attachmentFallibleProcedure(
+    repository.listRevisionTree.input.omit({ repository: true }).extend(projectKeySchema.shape),
+    repository.listRevisionTree.output
+  ),
   fetch: liveJob({
     input: repository.fetch.input.omit({ repository: true }).extend({
       ...projectKeySchema.shape,

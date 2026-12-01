@@ -13,12 +13,13 @@ import type {
 import { createTabProvider } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
 import { DiffTabBarItem, DiffTabBarItemDragPreview } from './diff-tab-item';
 import { DiffView } from './main-panel/diff-view';
-import type { DiffPayload } from './stores/diff-tab-resource';
+import type { DiffPayload, DiffWorkspaceContext } from './stores/diff-tab-resource';
 import { DiffTabResource } from './stores/diff-tab-resource';
 
 export interface DiffOpenArgs {
   activeFile: ActiveFile;
   status?: GitChangeStatus;
+  workspaceContext?: DiffWorkspaceContext;
 }
 
 function refKey(ref: GitObjectRef): string {
@@ -33,7 +34,8 @@ function refKey(ref: GitObjectRef): string {
 }
 
 function diffResourceKey(s: DiffPayload): string {
-  const base = `${s.path}|${s.diffGroup}`;
+  const workspaceKey = s.workspaceContext?.workspaceId ?? 'task';
+  const base = `${workspaceKey}|${s.path}|${s.diffGroup}`;
   if (s.diffGroup === 'disk' || s.diffGroup === 'staged') return base;
   const origKey = refKey(s.originalRef);
   const modKey = s.modifiedRef ? refKey(s.modifiedRef) : '';
@@ -42,7 +44,8 @@ function diffResourceKey(s: DiffPayload): string {
 
 function activeFileToDiffPayload(
   activeFile: ActiveFile,
-  status: GitChangeStatus | undefined
+  status: GitChangeStatus | undefined,
+  workspaceContext: DiffWorkspaceContext | undefined
 ): DiffPayload {
   return {
     path: activeFile.path,
@@ -56,6 +59,7 @@ function activeFileToDiffPayload(
     commitOriginalSha: activeFile.commitOriginalSha,
     commitModifiedSha: activeFile.commitModifiedSha,
     status,
+    workspaceContext,
   };
 }
 
@@ -72,7 +76,7 @@ export const diffTabProvider: TabProvider<'diff', DiffPayload, DiffTabResource, 
     resourceKey: diffResourceKey,
 
     onBeforeOpen(args: DiffOpenArgs, _ctx: TabViewContext): DiffPayload | null {
-      return activeFileToDiffPayload(args.activeFile, args.status);
+      return activeFileToDiffPayload(args.activeFile, args.status, args.workspaceContext);
     },
 
     initialize(

@@ -75,6 +75,56 @@ describe('openFile placement policy', () => {
     );
   });
 
+  it('preserves the host identity and commit ref for a read-only snapshot tab', () => {
+    const composition = fakeComposition();
+    mocks.getTaskComposition.mockReturnValue(composition);
+    const ref = hostFileRefFromNativePath('/repo/src/a.ts');
+
+    openFile(ref, {
+      context: CONTEXT,
+      snapshot: {
+        ref: { kind: 'commit', sha: 'a'.repeat(40) },
+        label: 'repo · main / src/a.ts',
+      },
+    });
+
+    expect(composition.paneLayout.open).toHaveBeenCalledWith(
+      'file',
+      {
+        path: '/repo/src/a.ts',
+        snapshot: {
+          ref: { kind: 'commit', sha: 'a'.repeat(40) },
+          label: 'repo · main / src/a.ts',
+          fileRef: ref,
+        },
+      },
+      { preview: false, target: 'active' }
+    );
+  });
+
+  it('preserves the host identity and label for a live file outside the task workspace', () => {
+    const composition = fakeComposition();
+    mocks.getTaskComposition.mockReturnValue(composition);
+    const ref = hostFileRefFromNativePath('/repo/src/a.ts', 'ssh-1');
+
+    openFile(ref, {
+      context: CONTEXT,
+      externalLabel: 'repo · main · 工作区 / src/a.ts',
+    });
+
+    expect(composition.paneLayout.open).toHaveBeenCalledWith(
+      'file',
+      {
+        path: '/repo/src/a.ts',
+        external: {
+          label: 'repo · main · 工作区 / src/a.ts',
+          fileRef: ref,
+        },
+      },
+      { preview: false, target: 'active' }
+    );
+  });
+
   it('reveal moves focus to the editor and reveals the file in the sidebar', () => {
     const composition = fakeComposition();
     mocks.getTaskComposition.mockReturnValue(composition);

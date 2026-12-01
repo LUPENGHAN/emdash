@@ -249,8 +249,8 @@ export class TaskComposition {
 
   get sidebarTab(): SidebarTab {
     const tab = this.chrome.state.sidebarTab;
-    // The document workspace has no code changes; ordinary tasks have no overview.
-    if (this.isCoordinationTask && tab === 'changes') return 'files';
+    // Ordinary tasks have no overview. Coordination tasks supply their own
+    // multi-repository Changes panel even though the management workspace has no Git checkout.
     if (!this.isCoordinationTask && tab === 'overview') return 'files';
     return tab;
   }

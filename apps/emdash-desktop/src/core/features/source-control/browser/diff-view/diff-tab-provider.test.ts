@@ -49,4 +49,41 @@ describe('diff tab identity', () => {
     );
     expect(payload).toMatchObject({ path: 'new.txt', originalPath: 'old.txt' });
   });
+
+  it('keeps the same relative path in different coordinator repositories distinct', () => {
+    const activeFile = {
+      path: portablePath('src/index.ts'),
+      type: 'disk' as const,
+      group: 'disk' as const,
+      originalRef: commitRef('HEAD'),
+    };
+    const first = diffTabProvider.onBeforeOpen!(
+      {
+        activeFile,
+        workspaceContext: {
+          projectId: 'project-a',
+          workspaceId: 'workspace-a',
+          workspacePath: '/repos/a',
+          label: 'repo-a',
+        },
+      },
+      { viewId: 'task-1' }
+    );
+    const second = diffTabProvider.onBeforeOpen!(
+      {
+        activeFile,
+        workspaceContext: {
+          projectId: 'project-b',
+          workspaceId: 'workspace-b',
+          workspacePath: '/repos/b',
+          label: 'repo-b',
+        },
+      },
+      { viewId: 'task-1' }
+    );
+
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(diffTabProvider.resourceKey(first!)).not.toBe(diffTabProvider.resourceKey(second!));
+  });
 });

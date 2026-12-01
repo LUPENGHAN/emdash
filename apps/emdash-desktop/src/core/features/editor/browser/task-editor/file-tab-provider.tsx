@@ -46,12 +46,15 @@ import {
   useReviewSessions,
 } from './markdown-review-session';
 import { MarkdownReviewView } from './markdown-review-view';
+import { insertIntoMarkdownRichEditor } from './markdown-rich-editor/markdown-rich-events';
 import { RecoveredStaleBanner } from './recovered-stale-banner';
 import { SourceAnnotationMarks } from './source-annotation-marks';
 import { useMarkdownAnnotationResults } from './use-markdown-annotation-results';
 
 export interface FileOpenArgs {
   path: string;
+  external?: FilePayload['external'];
+  snapshot?: FilePayload['snapshot'];
 }
 
 /**
@@ -71,7 +74,7 @@ const FileTabContent = observer(function FileTabContent({ host, ctx }: TabConten
 const FileContent = observer(function FileContent({ host, ctx }: TabContentProps) {
   const taskCtx = ctx as TaskTabContext;
   const workspace = useWorkspace();
-  const { insertText, getPositionAtClientPoint } = useEditorContext();
+  const { insertText, getPositionAtClientPoint, layoutEditor } = useEditorContext();
   const [importingImages, setImportingImages] = useState(false);
   const [imageDragActive, setImageDragActive] = useState(false);
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
@@ -102,7 +105,8 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
     !blocked && def ? def.editable && (activeFile!.viewMode === 'source' || !def.Preview) : false;
   const showPreview =
     !blocked && def
-      ? !!def.Preview && (activeFile!.viewMode === 'preview' || !def.editable)
+      ? !!def.Preview &&
+        (activeFile!.viewMode === 'preview' || activeFile!.viewMode === 'rich' || !def.editable)
       : false;
   const canToggle = def ? def.editable && !!def.Preview : false;
   const handlesImageDrop = activeFile?.fileKind === 'markdown';
@@ -117,6 +121,14 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
   const inspectedAnnotation = previewInspect
     ? annotations.find((entry) => entry.id === previewInspect.id)
     : undefined;
+
+  useEffect(() => {
+    if (!showSource) return;
+    // Monaco can be mounted while this layer is hidden. Lay it out on the next
+    // frame, after the visibility change has reached the browser.
+    const frame = window.requestAnimationFrame(layoutEditor);
+    return () => window.cancelAnimationFrame(frame);
+  }, [layoutEditor, showSource]);
 
   useEffect(() => {
     for (const session of sessions) {
@@ -135,7 +147,11 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
   }, [annotations, results, sessions]);
 
   const importImages = useCallback(
-    async (files: readonly File[], position?: EditorInsertPosition | null) => {
+    async (
+      files: readonly File[],
+      position?: EditorInsertPosition | null,
+      clientPoint?: { x: number; y: number }
+    ) => {
       if (!activeFile || activeFile.fileKind !== 'markdown') return;
       if (!canImportImages) {
         toast.error('无法导入图片', {
@@ -151,6 +167,16 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
           files,
         });
         const markdown = imported.map((image) => image.markdown).join('\n');
+        if (activeFile.viewMode === 'rich') {
+          insertIntoMarkdownRichEditor({
+            path: activeFile.path,
+            markdown,
+            clientX: clientPoint?.x,
+            clientY: clientPoint?.y,
+          });
+          toast.success(imported.length > 1 ? `已导入 ${imported.length} 张图片` : '图片已导入');
+          return;
+        }
         if (!insertText(markdown, position)) throw new Error('编辑器尚未准备好，请稍后重试。');
         activeFile.setViewMode('source');
         toast.success(imported.length > 1 ? `已导入 ${imported.length} 张图片` : '图片已导入');
@@ -194,7 +220,10 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
     const position = getPositionAtClientPoint(event.clientX, event.clientY);
     fileDragDepth.current = 0;
     setImageDragActive(false);
-    void importImages(Array.from(event.dataTransfer.files), position);
+    void importImages(Array.from(event.dataTransfer.files), position, {
+      x: event.clientX,
+      y: event.clientY,
+    });
   };
 
   return (
@@ -318,11 +347,19 @@ export const fileTabProvider: TabProvider<'file', FilePayload, FileTabResource, 
   createTabProvider({
     kind: 'file',
     mount: 'single',
-    resourceKey: (s: FilePayload) => s.path,
+    resourceKey: (s: FilePayload) => {
+      if (s.snapshot) return `${s.path}\0${JSON.stringify(s.snapshot.ref)}`;
+      if (s.external) return `${s.path}\0${JSON.stringify(s.external.fileRef.host)}`;
+      return s.path;
+    },
 
     onBeforeOpen: (args: FileOpenArgs, ctx: TabViewContext): FilePayload | null => {
       const taskCtx = ctx as TaskTabContext;
-      return { path: resolveWorkspacePath(taskCtx.workspacePath, args.path) };
+      return {
+        path: resolveWorkspacePath(taskCtx.workspacePath, args.path),
+        ...(args.external ? { external: args.external } : {}),
+        ...(args.snapshot ? { snapshot: args.snapshot } : {}),
+      };
     },
 
     initialize(
@@ -339,13 +376,16 @@ export const fileTabProvider: TabProvider<'file', FilePayload, FileTabResource, 
       const connectionId = taskCtx.getRemoteConnectionId?.();
       let ref: HostFileRef | null = null;
       try {
-        ref = hostFileRefFromNativePath(path, connectionId);
+        ref =
+          entry.state.snapshot?.fileRef ??
+          entry.state.external?.fileRef ??
+          hostFileRefFromNativePath(path, connectionId);
       } catch {
         ref = null;
       }
       const inWorkspace = isWithinWorkspace(taskCtx.workspacePath, path);
       const releaseLanguage =
-        ref && taskCtx.workspacePath
+        !entry.state.snapshot && ref && taskCtx.workspacePath
           ? registerLanguageContext(
               ref,
               hostFileRefFromNativePath(taskCtx.workspacePath, connectionId),
@@ -355,8 +395,12 @@ export const fileTabProvider: TabProvider<'file', FilePayload, FileTabResource, 
       const resource = new FileTabResource(entry.state, {
         ref,
         handle,
-        inWorkspace,
-        displayPath: displayPathFor(path, inWorkspace, connectionId),
+        inWorkspace: entry.state.snapshot || entry.state.external ? false : inWorkspace,
+        displayPath:
+          entry.state.snapshot?.label ??
+          entry.state.external?.label ??
+          displayPathFor(path, inWorkspace, connectionId),
+        snapshot: entry.state.snapshot,
       });
       if (releaseLanguage) languageContexts.set(resource, releaseLanguage);
       return resource;

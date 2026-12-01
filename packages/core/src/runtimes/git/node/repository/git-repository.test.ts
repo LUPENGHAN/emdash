@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { parsePortableRelativePath, ROOT_RELATIVE_PATH } from '#primitives/path/api';
 import type { RepositoryIdentity } from '#runtimes/git/node/allocation/identity';
 import { bindGitDir } from '#runtimes/git/node/exec/git-exec';
 import { hostPath } from '#runtimes/git/node/testing/paths';
@@ -49,6 +50,36 @@ async function makeRepository() {
 }
 
 describe('GitRepository', () => {
+  it('lists one revision directory at a time without checking it out', async () => {
+    const { repo, repository, cleanup } = await makeRepository();
+    try {
+      await mkdir(path.join(repo, 'src'));
+      await writeFile(path.join(repo, 'src', 'index.ts'), 'export const value = 1;\n', 'utf8');
+      await git(repo, ['add', 'src/index.ts']);
+      await git(repo, ['commit', '-m', 'add source']);
+      const oid = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      const sourcePath = parsePortableRelativePath('src');
+      if (!sourcePath.success) throw new Error(sourcePath.error.message);
+
+      await expect(repository.listRevisionTree(oid, ROOT_RELATIVE_PATH)).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: 'src', name: 'src', kind: 'tree', byteSize: null }),
+          expect.objectContaining({
+            path: 'tracked.txt',
+            name: 'tracked.txt',
+            kind: 'blob',
+            byteSize: 7,
+          }),
+        ])
+      );
+      await expect(repository.listRevisionTree(oid, sourcePath.data)).resolves.toEqual([
+        expect.objectContaining({ path: 'src/index.ts', name: 'index.ts', kind: 'blob' }),
+      ]);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it.each([
     { name: 'GitHub default', sourceRef: undefined, remoteRef: 'refs/pull/42/head', isFork: false },
     {

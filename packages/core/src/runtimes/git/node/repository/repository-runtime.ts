@@ -1,4 +1,6 @@
 import { err, ok, type Result } from '@emdash/shared';
+import type { PortableRelativePath } from '#primitives/path/api';
+import type { RevisionTreeEntry } from '#runtimes/git/api';
 import type { Scope } from '@emdash/shared/concurrency';
 import { type LiveJobContext } from '@emdash/wire/live';
 import { type LeasedLiveModelProvider } from '@emdash/wire/rpc';
@@ -59,6 +61,12 @@ export class GitRepositoryRuntime {
   getDefaultBranch(input: RepositorySelector & { remote: string }) {
     return this.read(input, async (repository) => ({
       branch: await repository.getDefaultBranch(input.remote),
+    }));
+  }
+
+  listRevisionTree(input: RepositorySelector & { oid: string; path: PortableRelativePath }) {
+    return this.read(input, async (repository) => ({
+      entries: (await repository.listRevisionTree(input.oid, input.path)) as RevisionTreeEntry[],
     }));
   }
 

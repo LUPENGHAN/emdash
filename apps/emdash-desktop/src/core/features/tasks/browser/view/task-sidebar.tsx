@@ -23,13 +23,19 @@ export const TaskSidebar = observer(function TaskSidebar() {
   const taskView = useTaskComposition();
   const activeTab = taskView.sidebarTab;
   const OverviewPanel = coordinationBrowserContributions.overviewPanel;
+  const CoordinatorFileTree = coordinationBrowserContributions.fileTree;
+  const CoordinatorChangesPanel = coordinationBrowserContributions.changesPanel;
 
   return (
-    <div className="h-full min-h-0 overflow-hidden">
-      {activeTab === 'conversations' && <SidebarConversationsList />}
-      {activeTab === 'changes' && <ChangesPanel />}
-      {activeTab === 'files' && <EditorFileTree />}
-      {activeTab === 'overview' && taskView.isCoordinationTask && <OverviewPanel />}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {activeTab === 'conversations' && <SidebarConversationsList />}
+        {activeTab === 'changes' &&
+          (taskView.isCoordinationTask ? <CoordinatorChangesPanel /> : <ChangesPanel />)}
+        {activeTab === 'files' &&
+          (taskView.isCoordinationTask ? <CoordinatorFileTree /> : <EditorFileTree />)}
+        {activeTab === 'overview' && taskView.isCoordinationTask && <OverviewPanel />}
+      </div>
     </div>
   );
 });

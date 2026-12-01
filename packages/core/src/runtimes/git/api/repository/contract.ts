@@ -16,8 +16,13 @@ import { gitRefsStateSchema } from '#runtimes/git/api/repository/states/refs';
 import { gitRemotesStateSchema } from '#runtimes/git/api/repository/states/remotes';
 import { gitWorktreesStateSchema } from '#runtimes/git/api/repository/states/worktrees';
 import { transferProgressSchema } from '#runtimes/git/api/schemas';
+import { portableRelativePathSchema } from '#primitives/path/api';
 import { repositorySelectorSchema } from '#runtimes/git/api/selectors';
-import { fetchJobInputSchema, fetchPrForReviewJobInputSchema } from './schemas';
+import {
+  fetchJobInputSchema,
+  fetchPrForReviewJobInputSchema,
+  revisionTreeEntrySchema,
+} from './schemas';
 
 export const gitRepositoryContract = defineContract({
   model: liveModel({
@@ -45,6 +50,14 @@ export const gitRepositoryContract = defineContract({
     // Null when neither the local symbolic ref nor `remote show` knows the
     // remote HEAD — the caller's resolver owns any further inference.
     data: z.object({ branch: z.string().nullable() }),
+    error: gitCommandErrorSchema,
+  }),
+  listRevisionTree: fallible({
+    input: repositorySelectorSchema.extend({
+      oid: z.string().regex(/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/),
+      path: portableRelativePathSchema,
+    }),
+    data: z.object({ entries: z.array(revisionTreeEntrySchema) }),
     error: gitCommandErrorSchema,
   }),
 

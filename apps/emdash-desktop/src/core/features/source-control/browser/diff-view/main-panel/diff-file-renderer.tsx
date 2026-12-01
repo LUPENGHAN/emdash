@@ -44,6 +44,8 @@ interface DiffFileRendererProps {
 export const DiffFileRenderer = observer(function DiffFileRenderer({ tab }: DiffFileRendererProps) {
   const { projectId } = useTaskViewContext();
   const workspaceId = useWorkspaceId();
+  const workspace = useWorkspace();
+  const source = tab.workspaceContext;
 
   switch (tab.renderer.kind) {
     case 'text':
@@ -52,9 +54,11 @@ export const DiffFileRenderer = observer(function DiffFileRenderer({ tab }: Diff
       const activeFile = tabToActiveFile(tab);
       return (
         <ImageDiffView
-          key={`${workspaceId}:${tab.diffGroup}:${tab.path}`}
-          projectId={projectId}
-          workspaceId={workspaceId}
+          key={`${source?.workspaceId ?? workspaceId}:${tab.diffGroup}:${tab.path}`}
+          projectId={source?.projectId ?? projectId}
+          workspaceId={source?.workspaceId ?? workspaceId}
+          workspacePath={source?.workspacePath ?? workspace.path}
+          sshConnectionId={source?.sshConnectionId ?? workspace.sshConnectionId}
           activeFile={activeFile}
         />
       );
@@ -72,12 +76,13 @@ export const DiffFileRenderer = observer(function DiffFileRenderer({ tab }: Diff
 const TextDiffRenderer = observer(function TextDiffRenderer({ tab }: DiffFileRendererProps) {
   const { projectId, taskId } = useTaskViewContext();
   const workspace = useWorkspace();
+  const source = tab.workspaceContext;
   const diffView = useTaskComposition().diffView;
   const draftComments = getTaskStore(projectId, taskId)?.get(draftCommentsStoreToken);
 
   const bindComments = useCallback(
     (editor: monaco.editor.IStandaloneDiffEditor | null) => {
-      if (!editor || !draftComments) return;
+      if (!editor || !draftComments || tab.workspaceContext) return;
       const manager = new MonacoCommentManager(editor, {
         getComments: () =>
           draftComments.getCommentsForTarget(getDraftCommentTargetKey(diffTabToCommentTarget(tab))),
@@ -102,8 +107,8 @@ const TextDiffRenderer = observer(function TextDiffRenderer({ tab }: DiffFileRen
   );
 
   const sides = useDiffFacets({
-    workspacePath: workspace.path,
-    sshConnectionId: workspace.sshConnectionId,
+    workspacePath: source?.workspacePath ?? workspace.path,
+    sshConnectionId: source?.sshConnectionId ?? workspace.sshConnectionId,
     filePath: tab.path,
     originalPath: tab.originalPath,
     group: tab.diffGroup,
@@ -120,6 +125,7 @@ const TextDiffRenderer = observer(function TextDiffRenderer({ tab }: DiffFileRen
         side={sides.modified}
         previewKind={tab.renderer.previewKind}
         mode={tab.viewMode}
+        workspacePath={source?.workspacePath ?? workspace.path}
       />
     );
   }
@@ -145,6 +151,7 @@ interface DiffModifiedContentProps {
   side: DiffSideModel | null;
   previewKind: 'markdown' | 'html';
   mode: Exclude<DiffViewMode, 'diff'>;
+  workspacePath: string;
 }
 
 const DiffModifiedContent = observer(function DiffModifiedContent({
@@ -152,9 +159,8 @@ const DiffModifiedContent = observer(function DiffModifiedContent({
   side,
   previewKind,
   mode,
+  workspacePath,
 }: DiffModifiedContentProps) {
-  const workspace = useWorkspace();
-  const workspacePath = workspace.path;
   const containingFilePath = resolveWorkspacePath(workspacePath, tab.path);
 
   // The handle appears asynchronously on the observable entry; buffer edits

@@ -15,6 +15,14 @@ export type DiffRendererData =
   | { kind: 'image' }
   | { kind: 'binary' };
 
+export interface DiffWorkspaceContext {
+  readonly projectId: string;
+  readonly workspaceId: string;
+  readonly workspacePath: string;
+  readonly sshConnectionId?: string;
+  readonly label: string;
+}
+
 export interface DiffPayload {
   readonly path: GitFilePath;
   readonly originalPath?: GitFilePath;
@@ -27,6 +35,8 @@ export interface DiffPayload {
   commitOriginalSha?: string | null;
   commitModifiedSha?: string;
   status?: GitChangeStatus;
+  /** Checkout that owns this diff when it is outside the task's own workspace. */
+  workspaceContext?: DiffWorkspaceContext;
 }
 
 /**
@@ -54,6 +64,7 @@ export class DiffTabResource implements TabResource {
   commitOriginalSha: string | null | undefined;
   commitModifiedSha: string | undefined;
   status: GitChangeStatus | undefined;
+  readonly workspaceContext: DiffWorkspaceContext | undefined;
 
   private readonly _manager: DiffTabManager | null;
   private readonly _handle: TabHandle | null;
@@ -74,6 +85,7 @@ export class DiffTabResource implements TabResource {
     this.commitOriginalSha = payload.commitOriginalSha;
     this.commitModifiedSha = payload.commitModifiedSha;
     this.status = payload.status;
+    this.workspaceContext = payload.workspaceContext;
 
     makeObservable(this, {
       viewMode: observable,

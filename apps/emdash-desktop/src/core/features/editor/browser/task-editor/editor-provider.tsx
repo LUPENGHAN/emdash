@@ -45,12 +45,15 @@ interface EditorContextValue {
    * given DOM element. Called by MonacoFileRenderer to position the editor host.
    */
   setEditorHost: (el: HTMLElement | null) => void;
+  /** Re-measures Monaco after its host becomes visible again. */
+  layoutEditor: () => void;
   /** Inserts text at the current selection in this pane's Monaco editor. */
   insertText: (text: string, position?: EditorInsertPosition | null) => boolean;
   getPositionAtClientPoint: (clientX: number, clientY: number) => EditorInsertPosition | null;
   getSelectionOffsets: () => { start: number; end: number; content: string } | null;
   getSelectionSnapshot: () => SourceSelectionSnapshot | null;
   onSelectionChange: (listener: (selection: SourceSelectionSnapshot | null) => void) => () => void;
+  reportSelection: (selection: SourceSelectionSnapshot | null) => void;
   setAnnotationMarks: (marks: readonly SourceAnnotationMark[]) => void;
   onAnnotationActivate: (listener: (id: string, rect: DOMRect) => void) => () => void;
   saveCurrentFile: () => void;
@@ -272,11 +275,11 @@ export const EditorProvider = observer(function EditorProvider({
         const binder = installMonacoFacetBinder();
 
         const resource = getActiveFileResource(paneTabManager); // reactive
-        // The buffer handle appears once the store has content and disappears
-        // on teardown/re-key; handleFor reads an observable map, so this
-        // autorun re-fires exactly when attachability changes.
-        const handle = resource?.ref ? resource.entry?.handleFor(BUFFER) : undefined; // reactive
-        const newBufUri = resource?.ref && handle ? encodeFacetUri(resource.ref, BUFFER) : null;
+        // Snapshot tabs acquire only their commit facet. Observe the same handle
+        // we attach so its arrival also wakes a pane opened before content loaded.
+        const facet = resource?.snapshot ? ({ kind: 'git', ref: resource.snapshot.ref } as const) : BUFFER;
+        const handle = resource?.entry?.handleFor(facet);
+        const newBufUri = resource?.ref && handle ? encodeFacetUri(resource.ref, facet) : null;
 
         if (!newBufUri) {
           // detach saves the file's view state, so the scroll position survives
@@ -385,6 +388,10 @@ export const EditorProvider = observer(function EditorProvider({
     }
   }, []);
 
+  const layoutEditor = useCallback(() => {
+    editorRef.current?.layout();
+  }, []);
+
   const insertText = useCallback(
     (text: string, position?: EditorInsertPosition | null): boolean => {
       const editor = editorRef.current;
@@ -452,6 +459,10 @@ export const EditorProvider = observer(function EditorProvider({
     },
     []
   );
+
+  const reportSelection = useCallback((selection: SourceSelectionSnapshot | null) => {
+    for (const listener of selectionListenersRef.current) listener(selection);
+  }, []);
 
   const setAnnotationMarks = useCallback(
     (marks: readonly SourceAnnotationMark[]) => {
@@ -536,11 +547,13 @@ export const EditorProvider = observer(function EditorProvider({
       <EditorContext.Provider
         value={{
           setEditorHost,
+          layoutEditor,
           insertText,
           getPositionAtClientPoint,
           getSelectionOffsets,
           getSelectionSnapshot,
           onSelectionChange,
+          reportSelection,
           setAnnotationMarks,
           onAnnotationActivate,
           saveCurrentFile,

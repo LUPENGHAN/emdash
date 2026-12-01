@@ -1,4 +1,5 @@
 import type { HostFileRef } from '@emdash/core/primitives/path/api';
+import type { GitRef } from '@core/primitives/git/api';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { nativePathFromHost } from '@core/primitives/desktop-runtime/api';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
@@ -23,6 +24,10 @@ export interface OpenFileOptions {
    * clicks leave this off: the tree already shows the file and keeps focus.
    */
   reveal?: boolean;
+  /** Read this file from an immutable git snapshot instead of the working tree. */
+  snapshot?: { ref: GitRef; label: string };
+  /** Label a live disk file that belongs to a different workspace or host. */
+  externalLabel?: string;
 }
 
 /**
@@ -44,7 +49,13 @@ export function openFile(ref: HostFileRef, options: OpenFileOptions = {}): boole
   const path = nativePathFromHost(ref.path);
   composition.paneLayout.open(
     'file',
-    { path },
+    {
+      path,
+      ...(options.externalLabel
+        ? { external: { label: options.externalLabel, fileRef: ref } }
+        : {}),
+      ...(options.snapshot ? { snapshot: { ...options.snapshot, fileRef: ref } } : {}),
+    },
     { preview: options.preview ?? false, target: options.target ?? 'active' }
   );
   if (options.reveal) {

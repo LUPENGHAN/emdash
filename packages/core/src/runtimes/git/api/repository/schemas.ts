@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { portableRelativePathSchema } from '#primitives/path/api';
 import { gitOperationCredentialsSchema } from '#runtimes/git/api/schemas';
 import { repositorySelectorSchema } from '#runtimes/git/api/selectors';
 
@@ -24,6 +25,15 @@ export const fetchPrForReviewOptionsSchema = z.object({
   configuredRemote: z.string(),
 });
 export type FetchPrForReviewOptions = z.infer<typeof fetchPrForReviewOptionsSchema>;
+
+export const revisionTreeEntrySchema = z.object({
+  path: portableRelativePathSchema,
+  name: z.string().min(1),
+  kind: z.enum(['tree', 'blob', 'submodule']),
+  oid: z.string(),
+  byteSize: z.number().int().nonnegative().nullable(),
+});
+export type RevisionTreeEntry = z.infer<typeof revisionTreeEntrySchema>;
 
 // -- Job inputs --
 

@@ -1,4 +1,5 @@
 import type { Unsubscribe } from '@emdash/shared';
+import type { PortableRelativePath } from '#primitives/path/api';
 import { createConcurrencyLimiter, createScope } from '@emdash/shared/concurrency';
 import type { KeyedMutex } from '@emdash/shared/concurrency';
 import { query, type ExposedMutationContext, type Query } from '@emdash/wire/state';
@@ -89,6 +90,11 @@ export class RepositoryResource {
   getDefaultBranch(remote: string): Promise<string | null> {
     this.assertActive();
     return this.commands.getDefaultBranch(remote);
+  }
+
+  listRevisionTree(oid: string, path: PortableRelativePath) {
+    this.assertActive();
+    return this.commands.listRevisionTree(oid, path);
   }
 
   async addRemote(context: RepositoryMutationContext<'addRemote'>) {
