@@ -1,5 +1,5 @@
 import '@xterm/xterm/css/xterm.css';
-import { toast } from '@emdash/ui/react/primitives';
+import { Dialog, toast } from '@emdash/ui/react/primitives';
 import { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -583,6 +583,53 @@ describe('terminal links and copy through real xterm and usePty', () => {
     mouse('mousedown', 3);
     mouse('mouseup', 3);
     expect(input).toEqual(['\x1b[<0;3;1M', '\x1b[<0;3;1m']);
+  });
+
+  it('routes Enter after composition with an unrelated dialog and across modal open/close', async () => {
+    const textarea = pty.terminal.textarea!;
+    const enter = () =>
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    const renderDialog = (open: boolean) =>
+      act(async () =>
+        root.render(
+          <>
+            <Harness pty={pty} />
+            <div role="dialog" hidden />
+            <div role="dialog" aria-label="Non-modal popover" />
+            <Dialog.Root open={open}>
+              <Dialog.Content>
+                <Dialog.Title>Confirm</Dialog.Title>
+                <button>OK</button>
+              </Dialog.Content>
+            </Dialog.Root>
+          </>
+        )
+      );
+
+    await renderDialog(false);
+    textarea.focus();
+    textarea.dispatchEvent(new CompositionEvent('compositionstart'));
+    textarea.value = '你好';
+    textarea.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+    await expect.poll(() => input.join('')).toBe('你好');
+    enter();
+    expect(input.join('')).toBe('你好\r');
+
+    await renderDialog(true);
+    enter();
+    expect(input.join('')).toBe('你好\r');
+    await renderDialog(false);
+    textarea.focus();
+    enter();
+    expect(input.join('')).toBe('你好\r\r');
   });
 
   function copy() {

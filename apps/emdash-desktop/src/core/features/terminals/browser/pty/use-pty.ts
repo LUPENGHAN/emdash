@@ -381,10 +381,9 @@ export function usePty(
 
       // ── Keyboard shortcuts ─────────────────────────────────────────────────
       terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
-        // Ignore keys while a modal is open — unless this terminal is the one
-        // rendered inside it (e.g. the agent sign-in terminal).
-        const dialog = document.querySelector('[role="dialog"]');
-        if (dialog && !dialog.contains(container)) return false;
+        // Base UI hides the background of an active modal from assistive tech.
+        // A non-modal popover can also have role="dialog" while the PTY is usable.
+        if (container.closest('[inert], [aria-hidden="true"]')) return false;
 
         if (
           shouldCopySelectionFromTerminal(
