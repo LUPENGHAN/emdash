@@ -265,8 +265,8 @@ export class AcpLiveSession {
     return this.client.changeQueuePromptOrder({ conversationId: this.conversationId, ids });
   }
 
-  cancelTurn(): Promise<Result<void, unknown>> {
-    return this.client.cancelTurn({ conversationId: this.conversationId });
+  cancelTurn(expectedTurnId?: string | null): Promise<Result<void, unknown>> {
+    return this.client.cancelTurn({ conversationId: this.conversationId, expectedTurnId });
   }
 
   /** `remember: false` keeps it out of the agent's settings for new conversations. */
@@ -323,7 +323,7 @@ export class AcpLiveSession {
   }
 }
 
-function replicaValueState<T>(
+export function replicaValueState<T>(
   handle: LiveClientHandle<T>,
   schema: z.ZodType<T>,
   parentScope: Scope,

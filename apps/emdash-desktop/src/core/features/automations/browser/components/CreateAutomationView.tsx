@@ -67,7 +67,7 @@ export const CreateAutomationView = observer(function CreateAutomationView({
   async function handleSave() {
     if (!effectiveProjectId || !provider || !canCreate || isPending) return;
     setError(null);
-    const taskConfig = buildTaskConfig(effectiveProjectId);
+    const taskConfig = buildTaskConfig();
     if (!taskConfig) return;
     try {
       assertValidCronTrigger(triggerConfig);
@@ -155,6 +155,11 @@ export const CreateAutomationView = observer(function CreateAutomationView({
         </Collapsible.Panel>
       </Collapsible.Root>
       <Sheet.Footer className="flex flex-row items-center justify-end gap-2">
+        {saveBlockedReason && (
+          <span role="status" className="mr-auto font-sans text-xs text-foreground-destructive">
+            {saveBlockedReason}
+          </span>
+        )}
         <Button variant="secondary" size="sm" onClick={onClose}>
           Cancel
         </Button>

@@ -1,4 +1,4 @@
-import type { Unsubscribe } from '@emdash/shared';
+import { ok, type Unsubscribe } from '@emdash/shared';
 import type { PortableRelativePath } from '#primitives/path/api';
 import { createConcurrencyLimiter, createScope } from '@emdash/shared/concurrency';
 import type { KeyedMutex } from '@emdash/shared/concurrency';
@@ -23,6 +23,7 @@ import { classifyGitWatchEvents, type WorktreeWatchEffects } from './watch-class
 
 const WATCH_DEBOUNCE_MS = 100;
 const REVALIDATE_INTERVAL_MS = 5 * 60_000;
+const REMOTE_REFRESH_WAIT_MS = 5_000;
 
 type RepositoryModel = typeof gitRepositoryContract.model;
 type RepositoryStateName = Extract<keyof RepositoryModel['states'], string>;
@@ -101,17 +102,29 @@ export class RepositoryResource {
     const result = await this.execute(() =>
       this.commands.addRemote(context.input.name, context.input.url)
     );
-    if (result.success) {
-      this.invalidate('remotes');
-      this.invalidate('refs');
-    }
+    if (!result.success) return result;
+    const refresh = await this.observeRemotesChanged(context);
+    return ok({
+      remoteAdded: true as const,
+      remoteListRefreshed: refresh.success,
+      ...(refresh.success ? {} : { refreshError: refresh.error }),
+    });
+  }
+
+  async removeRemote(context: RepositoryMutationContext<'removeRemote'>) {
+    const result = await this.execute(() => this.commands.removeRemote(context.input.name));
+    if (result.success) await this.observeRemotesChanged(context);
     return result;
+  }
+
+  deletePrRef(prNumber: number) {
+    return this.execute(() => this.commands.deletePrRef(prNumber));
   }
 
   async fetch(
     remote: string | undefined,
     context: GitOperationContext,
-    options: { refspec?: string; force?: boolean } = {}
+    options: { refspec?: string; force?: boolean; noTags?: boolean } = {}
   ) {
     const result = await this.execute(() => this.commands.fetch(remote, context, options), true);
     this.invalidate('refs');
@@ -168,6 +181,48 @@ export class RepositoryResource {
     await this.lane.drain();
     await this.statesScope.dispose();
     this.checkouts.clear();
+  }
+
+  /**
+   * Waits up to REMOTE_REFRESH_WAIT_MS for the refreshed remote list to publish.
+   * Does not abort the underlying read: if git is slow, the read finishes when git
+   * answers and the live list catches up then.
+   */
+  private async observeRemotesChanged(
+    context: RepositoryMutationContext<'addRemote' | 'removeRemote'>
+  ): Promise<{ success: true } | { success: false; error: string }> {
+    this.invalidate('refs');
+    const observed = context.observed(
+      'remotes',
+      this.states.remotes.refresh({ mutationIds: [context.mutationId] })
+    );
+    // Keep any late rejection from turning into an unhandled rejection after we stop waiting.
+    observed.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        observed,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Timed out after ${REMOTE_REFRESH_WAIT_MS}ms waiting for remote list refresh`
+                )
+              ),
+            REMOTE_REFRESH_WAIT_MS
+          );
+        }),
+      ]);
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   private refsChanged(): void {

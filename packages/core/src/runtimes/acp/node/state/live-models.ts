@@ -14,12 +14,14 @@ import {
   initialSessionConfigState,
   type AgentState,
   type PlanState,
+  type QueuedPrompt,
   type SessionConfigState,
   type SessionMcpServer,
   type SessionState,
   type SessionSummary,
   type SessionUsage,
   type TerminalState,
+  type TranscriptSubagent,
 } from '#runtimes/acp/api';
 
 export const closedSessionState: SessionState = {
@@ -74,7 +76,12 @@ export type RetainedPresentation = {
 
 export type SessionProjectionSource =
   | { kind: 'closed' }
-  | { kind: 'suspended'; retained?: RetainedPresentation }
+  | {
+      kind: 'suspended';
+      retained?: RetainedPresentation;
+      transcript?: SessionState['transcript'];
+      returnedPrompts?: readonly QueuedPrompt[];
+    }
   | { kind: 'active'; snapshot: ActivationSnapshot };
 
 export type SessionLiveModels = {
@@ -100,6 +107,67 @@ export type AcpSessionLiveHost = LeasedLiveModelProvider<typeof acpApiContract.s
 export type AcpSessionsLiveHost = LeasedLiveModelProvider<typeof acpApiContract.sessions> & {
   model: SessionsListModel;
 };
+export type SubagentSnapshot = {
+  state: SessionState;
+  config: SessionConfigState;
+  info: TranscriptSubagent | null;
+};
+export type SubagentLiveModel = {
+  state: Cell<SessionState | undefined>;
+  config: Cell<SessionConfigState | undefined>;
+  info: Cell<TranscriptSubagent | null | undefined>;
+};
+export type AcpSubagentLiveHost = LeasedLiveModelProvider<typeof acpApiContract.subagent> & {
+  models: Family<string, SubagentLiveModel>;
+};
+
+export function subagentModelKey(conversationId: string, sessionId: string): string {
+  return JSON.stringify([conversationId, sessionId]);
+}
+
+/**
+ * Subagent models are created when observed, seeded from `read`; the runtime then updates
+ * the models that exist (`models.peekMember`) as the subagent's transcript changes.
+ */
+export function createAcpSubagentLiveHost(
+  read: (conversationId: string, sessionId: string) => SubagentSnapshot | undefined
+): AcpSubagentLiveHost {
+  const models = family<string, SubagentLiveModel>(
+    (key) => {
+      const [conversationId, sessionId] = JSON.parse(key) as [string, string];
+      const current = read(conversationId, sessionId);
+      return {
+        state: cell<SessionState | undefined>(current?.state, { name: 'acp-subagent-state' }),
+        config: cell<SessionConfigState | undefined>(current?.config, {
+          name: 'acp-subagent-config',
+        }),
+        info: cell<TranscriptSubagent | null | undefined>(current?.info, {
+          name: 'acp-subagent-info',
+        }),
+      };
+    },
+    { key: (key) => key, name: 'acp-subagent-projections' }
+  );
+  const model = (key: { conversationId: string; sessionId: string }) =>
+    models(subagentModelKey(key.conversationId, key.sessionId));
+  const provider = expose(
+    acpApiContract.subagent,
+    {
+      state: (key) => model(key).state,
+      config: (key) => wireConfig(model(key).config),
+      info: (key) => model(key).info,
+    },
+    { publish: 'diff' }
+  );
+  return {
+    ...provider,
+    models,
+    async dispose() {
+      await provider.dispose();
+      await models.dispose();
+    },
+  };
+}
 
 export function createAcpSessionLiveHost(): AcpSessionLiveHost {
   const models = family<string, SessionLiveModels>(() => createProjection(), {
@@ -110,7 +178,7 @@ export function createAcpSessionLiveHost(): AcpSessionLiveHost {
     acpApiContract.session,
     {
       state: (key) => models(key.conversationId).states.state,
-      config: (key) => models(key.conversationId).states.config,
+      config: (key) => wireConfig(models(key.conversationId).states.config),
       usage: (key) => models(key.conversationId).states.usage,
       plan: (key) => models(key.conversationId).states.plan,
       agents: (key) => models(key.conversationId).states.agents,
@@ -154,6 +222,47 @@ export type {
   TerminalState,
 };
 
+// Session and child projections are shared by all clients. Keep the 13.3 field readable
+// even when two desktops with different protocol minors observe the same worker.
+function wireConfig(source: Readable<SessionConfigState | undefined>) {
+  return derived(() => {
+    const config = snapshot(source).value;
+    return config && compatibleConfig(config);
+  });
+}
+
+export function persistedPresentation(retained: RetainedPresentation): RetainedPresentation {
+  return { ...retained, lastKnownCapabilities: compatibleConfig(retained.lastKnownCapabilities) };
+}
+
+function compatibleConfig(config: SessionConfigState): SessionConfigState {
+  if (!config.options) return config;
+  let mixed = false;
+  const options = config.options.map((option) => {
+    if (
+      option.type !== 'select' ||
+      !option.options.some((item) => 'group' in item) ||
+      !option.options.some((item) => 'value' in item)
+    )
+      return option;
+    mixed = true;
+    const groupIds = new Set(
+      option.options.flatMap((item) => ('group' in item ? [item.group] : []))
+    );
+    return {
+      ...option,
+      options: option.options.map((item) => {
+        if ('group' in item) return item;
+        let group = `choice:${item.value}`;
+        while (groupIds.has(group)) group = `:${group}`;
+        groupIds.add(group);
+        return { group, name: '', ungrouped: true as const, options: [item] };
+      }),
+    };
+  });
+  return mixed ? { ...config, options } : config;
+}
+
 function createProjection(): SessionLiveModels {
   const source = cell<SessionProjectionSource>({ kind: 'closed' }, { name: 'acp-session-source' });
   const retainedSlice = <T>(
@@ -181,7 +290,15 @@ function createProjection(): SessionLiveModels {
         () => {
           const current = snapshot(source).value;
           if (current.kind === 'active') return current.snapshot.state;
-          return current.kind === 'suspended' ? suspendedSessionState : closedSessionState;
+          if (current.kind !== 'suspended') return closedSessionState;
+          if (!current.transcript && !current.returnedPrompts?.length) return suspendedSessionState;
+          return {
+            ...suspendedSessionState,
+            transcript: current.transcript ?? null,
+            ...(current.returnedPrompts?.length
+              ? { returnedPrompts: [...current.returnedPrompts] }
+              : {}),
+          };
         },
         { name: 'acp-session-state' }
       ),

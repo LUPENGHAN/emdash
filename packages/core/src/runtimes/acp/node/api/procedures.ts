@@ -70,8 +70,11 @@ export function createAcpProcedures(runtime: AcpRuntime) {
     }): Result<void, AcpChangeQueuePromptOrderError> {
       return runtime.changeQueuePromptOrder(input.conversationId, input.ids);
     },
-    cancelTurn(input: { conversationId: string }): Promise<Result<void, AcpCancelTurnError>> {
-      return runtime.cancelTurn(input.conversationId);
+    cancelTurn(input: {
+      conversationId: string;
+      expectedTurnId?: string | null;
+    }): Promise<Result<void, AcpCancelTurnError>> {
+      return runtime.cancelTurn(input.conversationId, input.expectedTurnId);
     },
     async setOption(input: {
       conversationId: string;
@@ -110,10 +113,16 @@ export function createAcpProcedures(runtime: AcpRuntime) {
     },
     loadHistory(input: {
       conversationId: string;
+      subagentSessionId?: string;
       before?: number;
       limit: number;
     }): Promise<Result<HistoryPage, AcpLoadHistoryError>> {
-      return runtime.loadHistory(input.conversationId, input.before, input.limit);
+      return runtime.loadHistory(
+        input.conversationId,
+        input.before,
+        input.limit,
+        input.subagentSessionId
+      );
     },
   };
 }

@@ -23,6 +23,10 @@ import {
   GenericTabItem,
 } from '@core/primitives/workbench-shell/browser/tabs/tab-bar/generic-tab-item';
 import { TabTitle } from '@core/primitives/workbench-shell/browser/tabs/tab-bar/tab-title';
+import {
+  closeIfMissingConversation,
+  type MissingConversationTab,
+} from '../close-tab-on-membership-loss';
 import { ConversationAgentIcon } from '../conversation-agent-icon';
 import { ConversationCompactedHistoryBadge } from '../conversation-compacted-history';
 import { ConversationCostBadge } from '../conversation-cost';
@@ -42,12 +46,15 @@ export interface AcpChatOpenArgs {
   conversationId: string;
 }
 
+export type AcpChatTab = AcpChatTabResource | MissingConversationTab;
+
 export const AcpChatTabBarItem = observer(function AcpChatTabBarItem({
   tab,
   host,
   ctx,
-}: TabBarItemProps<AcpChatTabResource>) {
+}: TabBarItemProps<AcpChatTab>) {
   const store = tab.resource.store;
+  if (!store) return null;
   const conversation = conversationRegistry
     .get(store.taskId)
     ?.conversations.get(store.conversationId);
@@ -112,9 +119,10 @@ export const AcpChatTabBarItem = observer(function AcpChatTabBarItem({
 export const AcpChatTabBarItemDragPreview = observer(function AcpChatTabBarItemDragPreview({
   tab,
 }: {
-  tab: ResolvedTab<AcpChatTabResource>;
+  tab: ResolvedTab<AcpChatTab>;
 }) {
   const store = tab.resource.store;
+  if (!store) return null;
   const conversation = conversationRegistry
     .get(store.taskId)
     ?.conversations.get(store.conversationId);
@@ -138,7 +146,7 @@ const AcpChatTabContent = observer(function AcpChatTabContent() {
 export const acpChatTabProvider: TabProvider<
   'acp-chat',
   AcpChatState,
-  AcpChatTabResource,
+  AcpChatTab,
   AcpChatOpenArgs
 > = createTabProvider({
   kind: 'acp-chat',
@@ -149,19 +157,18 @@ export const acpChatTabProvider: TabProvider<
     return { conversationId: args.conversationId };
   },
 
-  initialize(
-    entry: TabEntry<AcpChatState>,
-    handle: TabHandle,
-    ctx: TabViewContext
-  ): AcpChatTabResource {
+  initialize(entry: TabEntry<AcpChatState>, handle: TabHandle, ctx: TabViewContext): AcpChatTab {
     const taskCtx = ctx as TaskTabContext;
+    const missing = closeIfMissingConversation(taskCtx.taskId, entry.state.conversationId, handle);
+    if (missing) return missing;
     const manager = getAcpChatResourceManager(taskCtx.taskId, taskCtx.projectId);
     const authorizedStart = manager.consumeAuthorizedStart(entry.state.conversationId);
     const store = manager.acquire(entry.state.conversationId);
     return new AcpChatTabResource(store, handle, authorizedStart);
   },
 
-  dispose(entry: TabEntry<AcpChatState>, _resource: AcpChatTabResource, ctx: TabViewContext): void {
+  dispose(entry, resource, ctx): void {
+    if (!resource.store) return;
     const taskCtx = ctx as TaskTabContext;
     getAcpChatResourceManager(taskCtx.taskId, taskCtx.projectId).release(
       entry.state.conversationId
@@ -171,8 +178,8 @@ export const acpChatTabProvider: TabProvider<
   commands: {
     rename: {
       label: 'Rename',
-      exec: (resource: AcpChatTabResource, name?: string) => {
-        if (name) resource.rename(name);
+      exec: (resource: AcpChatTab, name?: string) => {
+        if (name && resource.store) resource.rename(name);
       },
     },
   },

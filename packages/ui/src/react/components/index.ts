@@ -11,6 +11,7 @@ export type {
   ComposerNotice,
   ComposerNoticeVariant,
   ComposerQueuedPrompt,
+  ComposerQueuedPromptEdit,
   ContextUsage,
   MentionItem,
   MentionKind,
@@ -19,6 +20,7 @@ export type {
   ContextMentionProvider,
   PromptEditorRef,
 } from './chat-composer';
+export { ComposerSurface } from './chat-composer/composer-surface';
 export { QueuedPromptsBand } from './chat-composer/queued-prompts-band';
 export type {
   QueuedPromptsBandProps,

@@ -1390,14 +1390,8 @@ describe('workspace registry contract', () => {
         preservePatterns: [],
       }),
     ]);
-    expect(a).toMatchObject({
-      success: true,
-      data: { lastCreateOutcome: { status: 'succeeded' } },
-    });
-    expect(b).toMatchObject({
-      success: true,
-      data: { lastCreateOutcome: { status: 'succeeded' } },
-    });
+    expect(a.success ? a.data.lastCreateOutcome : a.error).toMatchObject({ status: 'succeeded' });
+    expect(b.success ? b.data.lastCreateOutcome : b.error).toMatchObject({ status: 'succeeded' });
   });
 
   /**

@@ -54,7 +54,34 @@ and current operation; cancelled work is fenced before continuing to another dae
 Managed Linux and macOS installations use `~/.emdash/workspace-server/` with immutable version
 directories,
 an atomic `current` symlink, staging and install-lock paths, and an explicitly selected socket under
-`run/`. When the daemon is absent or the user explicitly requests an update, the desktop downloads
+`run/`. When the connection to a ready daemon is lost, the supervisor drops its cached target and
+provisions again on its next attempt, so automatic recovery, Retry and Connect reach the same
+start path as Restart. When no daemon answers, the installed version's manifest decides and nothing
+is downgraded: a daemon on the desktop's protocol major (older or newer) is started with the current
+launcher; one on a newer major is neither installed over nor started, and the Host blocks with
+`protocol-upgrade-client` as for a running newer daemon; an older major or no installation installs
+the matching version as before. A damaged installation is one with positive evidence: a `current`
+link that fails validation, or a manifest read that ran and found the file missing, not a regular
+file, over 16 KiB or not a manifest. It is repaired by installing, unless the installed version is
+newer than the one this desktop installs: then nothing is replaced and the Host pauses with the
+damaged message. A read that could not run (a 5 s timeout, a lost connection, a missing `sh` or
+`head`, any other exit) fails only that attempt, which is retried; nothing is installed or started.
+Both control-plane reads of the installation (`current` and the manifest) print their result inside
+a fixed begin/end frame and only the frame is parsed, so output a login shell prints around a command
+cannot change it; output without a complete frame is a failed read. A missing `sh`, `head` or
+`readlink` pauses the Host with a message naming it. A daemon that does not answer the dial in time is running: it is never
+started, restarted or replaced. Every automatic start counts, including one that installs or repairs
+first: after 3 within 10 minutes the Host pauses for manual recovery with a message saying why. An
+explicit Connect or Retry gets an attempt of its own, even if it lands while an attempt is awaiting
+SSH, provisioning, the handshake, the SSH probe or its retry delay; that attempt verifies the daemon
+again, its start is not counted, and it resets the bound, as do Install, Start, Restart and Update.
+A successful Stop pauses automatic recovery; explicit actions resume it.
+After a launcher succeeds or reports that its detached child has not answered yet, both paths
+poll for a handshake from the installed version without starting it again. The operation deadline
+or the supervisor's preparation timeout bounds that wait; losing SSH ends it. Probes spend no
+automatic starts. If SSH interrupts the launch itself, reconnect may need one more launch because
+the first command's result is unknown.
+When the daemon must be installed or the user explicitly requests an update, the desktop downloads
 the channel pointer for its protocol major, then downloads and executes that version's immutable
 `apps/workspace-server/install.sh` on the remote with the selected version pinned. Canary desktops
 fall back to the stable pointer when no canary pointer exists. The script detects the host OS and
@@ -128,7 +155,7 @@ The wire contract is versioned with a single [semver](https://semver.org) string
 [`packages/core/src/workspace-server/versions/index.ts`](../../packages/core/src/workspace-server/versions/index.ts):
 
 ```ts
-export const PROTOCOL_VERSION = '9.1.0';
+export const PROTOCOL_VERSION = '13.4.0';
 ```
 
 ### What each component means
@@ -168,6 +195,10 @@ export const PROTOCOL_VERSION = '9.1.0';
 - Add a required field to an existing schema in a minor bump.
 - Repurpose an existing field for a different meaning — add a new field and deprecate the old one.
 - Remove a field or procedure without a major bump and a deprecation window.
+
+`git.repository.fetchPrForReview` is deprecated in protocol 13. The desktop PR store uses
+`git.repository.fetch` with a refspec. The workspace server continues to serve the old job until a
+protocol major release can remove it after the deprecation window.
 
 ### Discriminated unions
 
@@ -265,6 +296,25 @@ if (session.agreedMinor >= 1) {
 
 The desktop forwards the read-only agent hook-status procedure to the selected host's
 `agent-config` runtime. Local and remote runtimes expose the same procedure from the same build.
+
+Minors in protocol 13, and what each introduced:
+
+- **13.1**: `git.repository.deletePrRef`.
+- **13.2**: an optional result on the `git.repository` `addRemote` mutation (`remoteAdded`,
+  `remoteListRefreshed`, `refreshError`).
+- **13.3**: optional provider environments on `agent-config` (`env` on hook status, auth refresh,
+  login and the per-agent MCP list; `providerEnvs` on MCP save and both MCP removals) and the
+  `refreshMcpServers` and `invalidateAuthStatus` procedures. A settings change only invalidates
+  auth status; it never runs the agent CLI. Only the desktop main process fills these fields, from
+  Settings; the renderer-facing `agents` and `mcp` contracts have no such fields.
+- **13.4**: ACP cancel can require a matching turn ID, and queue edits acknowledge only a
+  still-queued prompt. The desktop checks the current channel before either operation. A mixed
+  select catalog is sent as groups for 13.3 readers. The picker unwraps only groups marked
+  `ungrouped: true`, leaving provider groups, order and choice values intact.
+
+A server below 13.3 ignores the optional environment fields and cannot serve the two 13.3
+procedures; against it the Settings → MCP list fails to load. The first release with protocol 13
+is workspace server 0.1.18, at 13.3.0, so such servers are development builds.
 
 ## Key Files
 

@@ -73,10 +73,12 @@ import { createProviderTransfer } from '@core/features/model-providers/node/prov
 import type { PreviewServerAccessOperations } from '@core/features/preview-servers/node/preview-server-access-service';
 import { createPreviewServersWireController } from '@core/features/preview-servers/node/wire-controller';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
+import { loadStoredGitSettings } from '@core/features/projects/api/node/settings/effective-settings';
 import type { ProjectSettingsService } from '@core/features/projects/api/node/settings/project-settings-service';
 import type { ProjectBaselineSyncService } from '@core/features/projects/node/baseline-sync-service';
 import type { ProjectDeletionDependencies } from '@core/features/projects/node/operations/deleteProject';
 import { getProjectById } from '@core/features/projects/node/operations/getProjects';
+import { createPickedFolderGit } from '@core/features/projects/node/operations/picked-folder-git';
 import { createProjectsWireController } from '@core/features/projects/node/wire-controller';
 import type { RemoteAccessService, RemoteClientService } from '@core/features/remote-access/api';
 import { createRemoteClientWireController } from '@core/features/remote-access/node/remote-client-wire-controller';
@@ -173,6 +175,7 @@ export type DesktopControllerContext = {
   readonly github: Omit<Parameters<typeof createGithubWireController>[0], 'logger'>;
   readonly gitlabRepositories: GitLabRepositoryService;
   readonly gitCredentials: GitCredentialsService;
+  readonly getGitExecutable: (connectionId?: string) => string;
   readonly hostAvailability: HostAvailabilityService;
   readonly hostIsReachable: HostReachabilityProbe;
   readonly hostOperations: DesktopHostControllerOperations;
@@ -192,6 +195,7 @@ export type DesktopControllerContext = {
   readonly projects: ProjectAttachmentManager;
   readonly projectSettings: ProjectSettingsService;
   readonly projectBaselines: ProjectBaselineSyncService;
+  readonly pullRequestsRegistration?: { refreshOpenProject(projectId: string): Promise<void> };
   readonly providerSettings: ProviderOverrideSettings;
   readonly effectiveAgentConfig: EffectiveAgentConfig;
   readonly priceCatalog: () => Promise<PriceCatalog>;
@@ -271,6 +275,7 @@ export const desktopNodeControllers = {
     create: ({
       agentDependencies,
       appSettings,
+      logger,
       providerSettings,
       runtimes,
       modelProviderKeys,
@@ -284,6 +289,8 @@ export const desktopNodeControllers = {
           providerOverrideSettings: providerSettings,
         }),
         runtimes,
+        providerSettings,
+        logger,
         modelProviderKeys,
         validateSettings: async (agentId, config) => {
           const provider =
@@ -402,18 +409,20 @@ export const desktopNodeControllers = {
     create: ({ telemetry }) => createTelemetryWireController(telemetry),
   },
   sourceControl: {
-    create: ({ gitCredentials, runtimes, workspaceIdentity, projects, taskPullRequests }) =>
+    create: ({ db, gitCredentials, runtimes, workspaceIdentity, projects, taskPullRequests }) =>
       createSourceControlWireController({
         runtimes,
         workspaceIdentity,
         projects,
         mintOperationCredentials: gitCredentials.mintOperationCredentials,
         taskPullRequests,
+        loadStoredPushRemote: async (projectId) =>
+          (await loadStoredGitSettings(db, projectId)).pushRemote,
       }),
   },
   mcp: {
-    create: ({ runtimes, externalClients }) =>
-      createMcpWireController({ runtimes, externalClients }),
+    create: ({ providerSettings, runtimes, externalClients }) =>
+      createMcpWireController({ runtimes, providerSettings, externalClients }),
   },
   skills: {
     create: ({ runtimes }) => createSkillsWireController({ runtimes }),
@@ -491,12 +500,16 @@ export const desktopNodeControllers = {
   },
   projects: {
     create: ({
+      automations,
       db,
       gitCredentials,
+      getGitExecutable,
+      ssh,
       projectDeletion,
       projects,
       projectSettings,
       projectBaselines,
+      pullRequestsRegistration,
       runtimes,
       scope,
       workspacePlacement,
@@ -505,12 +518,14 @@ export const desktopNodeControllers = {
         desktopDomainContracts.projects,
         createProjectsWireController({
           db,
+          pickedFolderGit: createPickedFolderGit(getGitExecutable, ssh.manager),
           placement: workspacePlacement,
           projectDeletion,
-          projectAutomations: projectDeletion.automations,
+          projectAutomations: automations,
           projects,
           projectSettings,
           projectBaselines,
+          pullRequestsRegistration,
           runtimes,
           mintCloneCredentials: gitCredentials.mintCloneCredentials,
         }),

@@ -1,6 +1,12 @@
 import type { PortableRelativePath } from '#primitives/path/api';
-import { toRangeString, toRefString, type DiffTarget, type GitChange } from '#runtimes/git/api';
-import { checkoutFailures } from '#runtimes/git/node/checkout/errors';
+import {
+  toRangeString,
+  toRefString,
+  type DiffTarget,
+  type GitChange,
+  type MergeBaseRange,
+} from '#runtimes/git/api';
+import { assertSafeRevision, checkoutFailures } from '#runtimes/git/node/checkout/errors';
 import { type BoundExec } from '#services/exec/api';
 import { parseNameStatus, parseNumstat } from './diff-parser';
 
@@ -17,7 +23,14 @@ export async function getChangedFiles(
   base: DiffTarget,
   toPortablePath: (filePath: string) => PortableRelativePath
 ): Promise<GitChange[]> {
+  if ('base' in base) {
+    assertSafeRevision(toRefString(base.base));
+    assertSafeRevision(toRefString(base.head));
+  } else if (base.kind !== 'head' && base.kind !== 'staged' && base.kind !== 'unstaged') {
+    assertSafeRevision(toRefString(base));
+  }
   const resolved = resolveDiffTarget(base);
+  if (resolved.ref && resolved.ref !== '--cached') assertSafeRevision(resolved.ref);
   const targetArgs = resolved.cached ? ['--cached'] : resolved.ref ? [resolved.ref] : [];
   const diffArgs = ['diff', '--numstat', '-z', ...targetArgs];
   const nameArgs = ['diff', '--name-status', '-z', ...targetArgs];
@@ -48,4 +61,14 @@ export async function getChangedFiles(
   }
 
   return changes;
+}
+
+/** The commit a merge-base range's diff starts from: `git merge-base <base> <head>`. */
+export async function getMergeBase(exec: BoundExec, range: MergeBaseRange): Promise<string> {
+  const base = toRefString(range.base);
+  const head = toRefString(range.head);
+  assertSafeRevision(base);
+  assertSafeRevision(head);
+  const { stdout } = await exec.exec(['merge-base', base, head]);
+  return stdout.trim();
 }

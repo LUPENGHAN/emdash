@@ -1,6 +1,7 @@
 import type { Logger } from '@emdash/shared/logger';
 import type { PromptAttachment, QueuedPrompt } from '#runtimes/acp/api';
-import type { AcpAgentApi } from '#services/agent-plugins/api/plugins';
+import type { SubagentTranscriptRoute } from '#runtimes/acp/api/reducer/subagent-transcripts';
+import type { AcpAgentApi, IAcpBehavior } from '#services/agent-plugins/api/plugins';
 
 export interface ResolvedPromptAttachment {
   data: string;
@@ -15,6 +16,8 @@ export type ResolvePromptAttachment = (
 export interface SessionCellCallbacks {
   onSessionStateChanged?: () => void;
   onTranscriptChanged?: () => void;
+  /** The transcript of subagent (child session) `sessionId` changed. */
+  onSubagentTranscriptChanged?: (sessionId: string) => void;
   onClosed?: (exitCode: number | null) => void;
   onAgentEvent?: (phase: 'start' | 'stop' | 'error') => void;
   onSendQueuedPrompt?: (prompt: QueuedPrompt) => void;
@@ -25,8 +28,11 @@ export interface SessionCellDeps {
   providerId: string;
   acpSessionId: string;
   agent: AcpAgentApi;
+  isSessionNotFound?: IAcpBehavior['isSessionNotFound'];
+  isPromptSessionTerminated?: IAcpBehavior['isPromptSessionTerminated'];
   resolveAttachment: ResolvePromptAttachment;
   logger: Logger;
+  childTranscriptRoute?: (sessionId: string) => SubagentTranscriptRoute | undefined;
   callbacks?: SessionCellCallbacks;
 }
 

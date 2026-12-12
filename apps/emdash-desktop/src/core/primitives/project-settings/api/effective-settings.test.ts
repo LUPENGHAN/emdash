@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  resolveBranchPrefix,
   resolveEffectiveGitSettings,
   resolveEffectiveSettings,
   resolveTmux,
@@ -106,13 +107,13 @@ describe('resolveEffectiveSettings', () => {
       expect(result.pushRemote).toEqual({ value: 'fork', provenance: { kind: 'set' } });
     });
 
-    it('degrades a stored remote that no longer exists to the effective base remote', () => {
+    it('treats a stored push remote that no longer exists as missing instead of falling back', () => {
       const result = resolveEffectiveSettings(
         stored({ pushRemote: 'fork' }),
         facts({ remotes: [remote('origin')] })
       );
       expect(result.pushRemote).toEqual({
-        value: 'origin',
+        value: null,
         provenance: { kind: 'broken-setting', staleValue: 'fork' },
       });
     });
@@ -361,6 +362,28 @@ describe('resolveTmux', () => {
   });
 });
 
+describe('resolveBranchPrefix', () => {
+  it('uses an explicit project prefix before the app prefix', () => {
+    expect(resolveBranchPrefix({ projectBranchPrefix: 'feat', appBranchPrefix: 'emdash' })).toEqual(
+      { value: 'feat', provenance: { kind: 'set' } }
+    );
+  });
+
+  it('treats an empty project prefix as an explicit choice for no prefix', () => {
+    expect(resolveBranchPrefix({ projectBranchPrefix: '', appBranchPrefix: 'emdash' })).toEqual({
+      value: '',
+      provenance: { kind: 'set' },
+    });
+  });
+
+  it('inherits the app prefix when no project prefix exists', () => {
+    expect(resolveBranchPrefix({ appBranchPrefix: 'emdash' })).toEqual({
+      value: 'emdash',
+      provenance: { kind: 'inferred', from: 'app default' },
+    });
+  });
+});
+
 describe('resolveEffectiveGitSettings', () => {
   it('produces the identical git subset the full resolver produces', () => {
     const project = {
@@ -399,7 +422,7 @@ describe('resolveEffectiveGitSettings', () => {
       facts({ remotes: [remote('origin')] })
     );
     expect(result.pushRemote).toEqual({
-      value: 'origin',
+      value: null,
       provenance: { kind: 'broken-setting', staleValue: 'fork' },
     });
   });

@@ -1,14 +1,17 @@
 import { cx } from '@styles/utilities/cx';
 import { Editor, type JSONContent } from '@tiptap/core';
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Fragment, type Node as ProseMirrorNode, Slice } from '@tiptap/pm/model';
+import { PluginKey } from '@tiptap/pm/state';
 import { StarterKit } from '@tiptap/starter-kit';
-import type { SuggestionOptions } from '@tiptap/suggestion';
+import { exitSuggestion, type SuggestionOptions } from '@tiptap/suggestion';
 import { buildMentionExtension } from './extensions/mention';
-import { buildSlashCommandExtension } from './extensions/slash-command';
+import { buildSlashCommandExtension, slashCommandPluginKey } from './extensions/slash-command';
 import { buildSubmitKeymap } from './extensions/submit-keymap';
 import { serializeDoc, serializeNode } from './serialize';
 import type { MentionItem, PromptEditorProps, PromptEditorRef } from './types';
 import * as styles from './prompt-editor.css';
+
+const mentionPluginKey = new PluginKey('promptMention');
 
 type SuggestionRenderer = NonNullable<SuggestionOptions['render']>;
 
@@ -125,7 +128,13 @@ export class PromptEditorModel implements PromptEditorRef {
     view.mentions = suggestions.mentions;
     view.commands = suggestions.commands;
     const editor = view.editor;
-    if (editor.isEditable === !!options.disabled) editor.setEditable(!options.disabled, false);
+    if (editor.isEditable === !!options.disabled) {
+      editor.setEditable(!options.disabled, false);
+      if (options.disabled && view.ready) {
+        exitSuggestion(editor.view, mentionPluginKey);
+        exitSuggestion(editor.view, slashCommandPluginKey);
+      }
+    }
     if (!options.model && options.value !== undefined) {
       const signature = mentionSignature(options.mentions);
       if (this.getText() !== options.value || signature !== this.mentionSignature) {
@@ -142,8 +151,13 @@ export class PromptEditorModel implements PromptEditorRef {
         this.publish();
       }
     }
+    if (view.viewport.contains(editor.view.dom)) {
+      if (options.ariaLabel) editor.view.dom.setAttribute('aria-label', options.ariaLabel);
+      else editor.view.dom.removeAttribute('aria-label');
+    }
     if (!view.ready && view.viewport.contains(editor.view.dom)) {
       view.ready = true;
+      if (options.startAtEnd) editor.commands.setTextSelection(editor.state.doc.content.size);
       if (this.focusRequested) this.focus();
       view.viewport.scrollTop = this.scrollTop;
       view.viewport.scrollLeft = this.scrollLeft;
@@ -367,6 +381,16 @@ function createEditor(model: PromptEditorModel, content: JSONContent): Editor {
   const editor = new Editor({
     extensions: [
       StarterKit.configure({
+        // The prompt is sent as plain text, and a mark is not: these would turn typed or pasted
+        // `x`, **x**, __x__, *x*, _x_ and ~~x~~ into formatting whose delimiters are not sent (a
+        // mark does not record which delimiter was typed), and a URL pasted over a selection into
+        // a link on it. So every mark is off, and the text stays as typed.
+        bold: false,
+        code: false,
+        italic: false,
+        strike: false,
+        underline: false,
+        link: false,
         heading: false,
         blockquote: false,
         codeBlock: false,
@@ -374,7 +398,6 @@ function createEditor(model: PromptEditorModel, content: JSONContent): Editor {
         orderedList: false,
         listItem: false,
         horizontalRule: false,
-        link: { openOnClick: false },
       }),
       buildMentionExtension(
         {
@@ -386,6 +409,7 @@ function createEditor(model: PromptEditorModel, content: JSONContent): Editor {
               : binding?.options.queryMentions?.(query));
             return model.view === binding ? (items ?? []) : [];
           },
+          pluginKey: mentionPluginKey,
           render: () => model.suggestionRenderer('mentions'),
           command({ editor, range, props: suggestion }) {
             const item = suggestion as unknown as MentionItem;
@@ -437,6 +461,22 @@ function createEditor(model: PromptEditorModel, content: JSONContent): Editor {
       attributes: {
         class: cx('prompt-editor-content', styles.promptEditorContentClass),
         'data-testid': 'prompt-editor',
+      },
+      // The prompt is plain text, so a paste is its plain text whenever the clipboard has some:
+      // the HTML a browser adds turns paragraphs into adjacent lines, and loses mentions.
+      handlePaste: (view, event) => {
+        const text = event.clipboardData?.getData('text/plain');
+        if (!text || !event.clipboardData?.getData('text/html')) return false;
+        view.pasteText(text);
+        return true;
+      },
+      // One paragraph per pasted line, empty ones included: the default merges blank lines.
+      clipboardTextParser: (text, $context) => {
+        const { schema } = $context.doc.type;
+        const blocks = text
+          .split(/\r\n?|\n/)
+          .map((line) => schema.nodes.paragraph!.create(null, line ? schema.text(line) : null));
+        return new Slice(Fragment.from(blocks), 1, 1);
       },
       clipboardTextSerializer: (slice) => {
         const parts: string[] = [];

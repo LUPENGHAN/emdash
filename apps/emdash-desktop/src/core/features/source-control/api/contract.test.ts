@@ -4,8 +4,9 @@ import { sourceControlContract } from './contract';
 
 describe('sourceControlContract', () => {
   it('keeps the repository and checkout surfaces aligned with the Git runtime', () => {
+    // The deprecated review job stays on the Host contract for older clients.
     expect(Object.keys(sourceControlContract.repository)).toEqual(
-      Object.keys(gitContract.repository)
+      Object.keys(gitContract.repository).filter((key) => key !== 'fetchPrForReview')
     );
     // File content belongs to the files domain. Baseline synchronization is invoked
     // by Project policy, rather than a renderer-supplied destination branch.

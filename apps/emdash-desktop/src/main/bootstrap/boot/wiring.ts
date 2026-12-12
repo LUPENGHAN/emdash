@@ -15,6 +15,7 @@ import {
 } from '@main/core/dependencies/dependency-managers';
 import { getTerminalColorEnv } from '@main/core/terminal-shell/color-env';
 import { withCompensation } from '@main/core/utils/compensation';
+import { getGitExecutable } from '@main/core/utils/exec';
 import { legacyPortOperations } from '@main/db/legacy-port/controller';
 import type { DesktopRuntimes } from '@main/gateway/desktop-runtimes';
 import { setBrowserCorsRelaxationSettings } from '@main/host/browser/browser-profile-session';
@@ -83,6 +84,7 @@ export function createDesktopWireOptions(
     gitlabRepositories: services.gitlabRepositories,
     gitCredentials: services.gitCredentials,
     projectBaselines: services.projectBaselines,
+    getGitExecutable,
     hostAvailability: runtimes.hostAvailability,
     hostOperations: {
       openExternal: ({ url }) => appOperations.openExternal(url),
@@ -142,6 +144,7 @@ export function createDesktopWireOptions(
     memory: services.memory,
     projects: services.projects,
     projectSettings: services.projectSettings,
+    pullRequestsRegistration: services.pullRequestsRegistration,
     providerSettings: services.providerSettings,
     coordination: services.coordination,
     taskPullRequests: services.taskPullRequests,

@@ -1,4 +1,5 @@
 import type { Err } from '@emdash/shared';
+import { redactSecrets } from '@emdash/shared/logger';
 import type { PortableRelativePath } from '#primitives/path/api';
 import { gitErr, type CommitError, type GitCommandError, type PullError } from '#runtimes/git/api';
 import {
@@ -18,9 +19,52 @@ export class InvalidCheckoutPathError extends Error {
   }
 }
 
+export class GitLogParseError extends Error {
+  override readonly name = 'GitLogParseError';
+
+  constructor(message: string) {
+    super(`Invalid git log output: ${message}`);
+  }
+}
+
+export class GitRevisionValidationError extends Error {
+  override readonly name = 'GitRevisionValidationError';
+
+  constructor(readonly revision: string) {
+    super(`Invalid git revision: unsafe revision '${revision}'`);
+  }
+}
+
+export class GitRemoteUrlValidationError extends Error {
+  override readonly name = 'GitRemoteUrlValidationError';
+  /** The rejected URL with secrets redacted, as in Git failures; the message becomes a Wire error. */
+  readonly url: string;
+
+  constructor(url: string) {
+    const redacted = redactSecrets(url);
+    super(`Invalid git remote URL: unsafe URL '${redacted}'`);
+    this.url = redacted;
+  }
+}
+
+export function assertSafeRevision(value: string): void {
+  if (value.length === 0 || value.startsWith('-')) {
+    throw new GitRevisionValidationError(value);
+  }
+}
+
+export function assertSafeGitRemoteUrl(value: string): void {
+  if (value.length === 0 || value.startsWith('-')) {
+    throw new GitRemoteUrlValidationError(value);
+  }
+}
+
 export const checkoutFailures = {
   command(error: unknown): Err<GitCommandError> {
     if (error instanceof InvalidCheckoutPathError) {
+      return gitErr.commandFailed(error.message);
+    }
+    if (error instanceof GitRevisionValidationError) {
       return gitErr.commandFailed(error.message);
     }
     return commandFailed(error);

@@ -117,12 +117,7 @@ export const CoordinatorChangesPanel = observer(function CoordinatorChangesPanel
         next.set(target.projectId, existing);
         continue;
       }
-      const checkout = new GitCheckoutStore(
-        target.projectId,
-        target.workspaceId,
-        target.path,
-        target.connectionId
-      );
+      const checkout = new GitCheckoutStore(target.projectId, target.workspaceId, target.path);
       checkout.start();
       next.set(target.projectId, checkout);
       owned.push(checkout);

@@ -6,9 +6,13 @@ import { createLiveJobReplicaCache, LiveJobFailedError } from '@emdash/wire/live
 import { optimistic, remote, type OptimisticView, type RemoteModel } from '@emdash/wire/state';
 import { makeObservable, observable, runInAction, toJS } from 'mobx';
 import { match } from 'ts-pattern';
+import { openFileStore } from '@core/features/editor/api/browser/open-file-store/open-file-store';
 import { PROJECT_LIVE_ACCESS_REQUIRED_MESSAGE } from '@core/features/projects/api/attachments';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
-import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
+import {
+  getProjectStore,
+  projectData,
+} from '@core/features/projects/api/browser/stores/project-selectors';
 import type { ProjectSettingsStore } from '@core/features/projects/api/browser/stores/project-settings-store';
 import type { ProjectHostObservation } from '@core/features/projects/api/host-observation';
 import { projectViewDef } from '@core/features/projects/contributions/views';
@@ -26,6 +30,7 @@ import {
 import { taskSubject } from '@core/features/tasks/contributions/subject';
 import { workspacesWireContract, type WorkspaceError } from '@core/features/workspaces/api';
 import { getWorkspacesWireClient } from '@core/features/workspaces/api/browser/client';
+import { hostFileRefFromNativePath } from '@core/primitives/desktop-runtime/api';
 import type { LinkedIssue } from '@core/primitives/linked-issues/api';
 import { log } from '@core/primitives/logging/browser/logger';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
@@ -88,11 +93,6 @@ function formatCreateTaskError(error: CreateTaskError, opts?: { isSshProject?: b
           return `Could not create branch "${e.branch}": ${e.error.message}`;
       }
     })
-    .with({ type: 'pr-fetch-failed' }, (e) =>
-      e.error.type === 'not_found'
-        ? `PR #${e.error.prNumber} was not found on remote "${e.remote}".`
-        : `Could not fetch the pull request branch: ${e.error.message}`
-    )
     .with(
       { type: 'branch-not-found' },
       (e) =>
@@ -149,6 +149,7 @@ export function wireErrorToWorkspaceError(error: unknown): WorkspaceError {
 }
 
 export class TaskManagerStore {
+  private readonly failedCreateParams = new Map<string, CreateTaskParams>();
   private readonly projectId: string;
   private readonly _settingsStore: ProjectSettingsStore;
   private _loadPromise: Promise<void> | null = null;
@@ -301,6 +302,7 @@ export class TaskManagerStore {
           task.workspaceId ? this._taskStats.workspaceById?.[task.workspaceId] : undefined
         );
         if (isUnregistered(current)) {
+          this.failedCreateParams.delete(task.id);
           current.transitionToUnprovisioned(task);
         }
         if (row.activeWorkspace) {
@@ -380,81 +382,105 @@ export class TaskManagerStore {
     });
   }
 
+  canRetryFailedCreate(taskId: string): boolean {
+    const task = this.tasks.get(taskId);
+    return (
+      !!task &&
+      isUnregistered(task) &&
+      task.phase === 'create-error' &&
+      this.failedCreateParams.has(taskId)
+    );
+  }
+
+  dismissFailedCreate(taskId: string): void {
+    const task = this.tasks.get(taskId);
+    if (!task || !isUnregistered(task) || task.phase !== 'create-error') return;
+    this.failedCreateParams.delete(taskId);
+    runInAction(() => {
+      this.tasks.delete(taskId);
+      task.dispose();
+    });
+    this._leaveTaskView(taskId);
+  }
+
+  async retryFailedCreate(taskId: string): Promise<void> {
+    if (!this.canRetryFailedCreate(taskId)) return;
+    const params = this.failedCreateParams.get(taskId);
+    if (params) await this.createTask(params);
+  }
+
   async createTask(params: CreateTaskParams) {
     if (!this.host.requireLive().success) {
       throw new Error(PROJECT_LIVE_ACCESS_REQUIRED_MESSAGE);
     }
-    runInAction(() => {
-      const { taskConfig } = params;
-      this.tasks.set(
-        params.id,
-        createUnregisteredTask(
-          {
-            id: params.id,
-            lastInteractedAt: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-            name: taskConfig.name,
-            status: taskConfig.initialStatus ?? 'in_progress',
-            statusChangedAt: new Date().toISOString(),
-            isPinned: false,
-            type: 'task',
-          },
-          this.projectId,
-          this.projectStores,
-          this._taskMutations
-        )
+    const existing = this.tasks.get(params.id);
+    if (existing && (!isUnregistered(existing) || existing.phase !== 'create-error')) return;
+    const wireParams = JSON.parse(JSON.stringify(toJS(params))) as CreateTaskParams;
+    const { taskConfig } = wireParams;
+    const task =
+      existing ??
+      createUnregisteredTask(
+        {
+          id: params.id,
+          lastInteractedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          name: taskConfig.name,
+          status: taskConfig.initialStatus ?? 'in_progress',
+          statusChangedAt: new Date().toISOString(),
+          isPinned: false,
+          type: 'task',
+        },
+        this.projectId,
+        this.projectStores,
+        this._taskMutations
       );
+    runInAction(() => {
+      task.phase = 'creating';
+      task.errorMessage = undefined;
+      this.tasks.set(params.id, task);
     });
 
     const result = await getTasksWireClient()
-      .then((client) =>
-        client.createTask(JSON.parse(JSON.stringify(toJS(params))) as typeof params)
-      )
+      .then(async (client) => {
+        const result = await client.createTask(wireParams);
+        if (!result.success) {
+          throw new Error(
+            formatCreateTaskError(result.error, {
+              isSshProject: projectData(getProjectStore(this.projectId))?.type === 'ssh',
+            })
+          );
+        }
+        return result.data;
+      })
       .catch((e: unknown) => {
-        const message = e instanceof Error ? e.message : String(e);
-        runInAction(() => {
-          const current = this.tasks.get(params.id);
-          if (current && isUnregistered(current)) {
-            current.phase = 'create-error';
-            current.errorMessage = message;
-          }
-        });
+        if (this.tasks.get(params.id) === task && isUnregistered(task)) {
+          this.failedCreateParams.set(params.id, wireParams);
+          runInAction(() => {
+            task.phase = 'create-error';
+            task.errorMessage = e instanceof Error ? e.message : String(e);
+          });
+        }
         throw e;
       });
 
-    if (!result.success) {
-      const message = formatCreateTaskError(result.error, {
-        isSshProject: getProjectManagerStore().projects.get(this.projectId)?.data?.type === 'ssh',
-      });
-      runInAction(() => {
-        const current = this.tasks.get(params.id);
-        if (current && isUnregistered(current)) {
-          current.phase = 'create-error';
-          current.errorMessage = message;
-        }
-      });
-      throw new Error(message);
-    }
-
+    this.failedCreateParams.delete(params.id);
+    if (this.tasks.get(params.id) !== task) return;
     runInAction(() => {
-      const current = this.tasks.get(params.id);
-      if (current && isUnregistered(current)) {
-        current.transitionToUnprovisioned(result.data.task, 'provision');
-        // For repository-instance tasks the workspace ID is known at creation time —
-        // set it immediately so consumers can reference it before provisioning completes.
+      if (this.tasks.get(params.id) === task && isUnregistered(task)) {
+        task.transitionToUnprovisioned(result.task, 'provision');
         if (
           params.workspaceConfig.workspace.kind === 'repository-instance' &&
-          result.data.task.workspaceId
+          result.task.workspaceId
         ) {
-          current.workspaceId = result.data.task.workspaceId;
+          task.workspaceId = result.task.workspaceId;
         }
       }
     });
 
     this._settingsStore.pageData.invalidate();
 
-    if (result.data.warning) {
-      toast.error(formatCreateTaskWarning(result.data.warning));
+    if (result.warning) {
+      toast.error(formatCreateTaskWarning(result.warning));
     }
 
     await this.provisionTask(params.id);
@@ -759,11 +785,16 @@ export class TaskManagerStore {
         task.transitionToDryUnprovisioned({ ...task.data }, 'idle');
       }
     });
-    const current = getNavigation().currentRef;
+    this._leaveTaskView(taskId);
+  }
+
+  private _leaveTaskView(taskId: string): void {
+    const navigation = getNavigation();
+    const current = navigation.currentRef;
     if (current.viewId === 'task' && (current.params as { taskId?: string }).taskId === taskId) {
-      getNavigation().navigate(projectViewDef({ projectId: this.projectId }));
+      navigation.navigate(projectViewDef({ projectId: this.projectId }));
     }
-    getNavigation().invalidateSubject(taskSubject({ taskId }));
+    navigation.invalidateSubject(taskSubject({ taskId }));
   }
 
   async restoreTask(taskId: string): Promise<void> {
@@ -827,13 +858,26 @@ export class TaskManagerStore {
     });
 
     try {
-      await tasksClient.deleteTasks({
+      const { worktreeErrors, removedWorktreeTaskIds } = await tasksClient.deleteTasks({
         projectId: this.projectId,
         taskIds,
         options: opts,
       });
+      for (const description of worktreeErrors) {
+        toast.error('Worktree not removed', { description });
+      }
+      // Unsaved edits can no longer be saved only where the worktree is gone from disk. The
+      // host removes a worktree only when no other task, archived ones included, uses it.
+      for (const id of removedWorktreeTaskIds) {
+        const task = removed.get(id);
+        if (!task?.workspacePath) continue;
+        openFileStore.discardUnder(
+          hostFileRefFromNativePath(task.workspacePath, task.workspaceSshConnectionId)
+        );
+      }
       removed.forEach((task) => task.dispose());
       for (const id of removed.keys()) {
+        this.failedCreateParams.delete(id);
         getNavigation().invalidateSubject(taskSubject({ taskId: id }));
       }
     } catch (e) {
@@ -850,6 +894,7 @@ export class TaskManagerStore {
   }
 
   dispose(): void {
+    this.failedCreateParams.clear();
     for (const task of this.tasks.values()) {
       task.dispose();
     }

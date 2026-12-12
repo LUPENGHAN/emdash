@@ -5,7 +5,10 @@ import { err, ok } from '@emdash/shared';
 import type { Scope } from '@emdash/shared/concurrency';
 import { waitWithSignal } from '@emdash/shared/scheduling';
 import { peek } from '@emdash/wire/state';
-import type { SshConnectionControl } from '@core/primitives/ssh/api/node/connection-control';
+import {
+  SshConnectionFailure,
+  type SshConnectionControl,
+} from '@core/primitives/ssh/api/node/connection-control';
 import type { SshConnectionManager } from '@core/primitives/ssh/api/node/ssh-connection-manager';
 import type { HostServerState } from '../api';
 import type { HostService } from '../api/node/host-service';
@@ -37,6 +40,7 @@ export type CreateHostServiceOptions = {
   client?: { id: string; appVersion: string };
   logger?: {
     debug?(message: string, metadata?: Record<string, unknown>): void;
+    info?(message: string, metadata?: Record<string, unknown>): void;
     warn(message: string, metadata?: Record<string, unknown>): void;
   };
 };
@@ -64,7 +68,10 @@ export function createHostService(options: CreateHostServiceOptions): HostServic
       if (connectionId !== id) throw new Error('SSH request belongs to a different Host');
       const proxy = options.ssh.manager.getProxy(id);
       if (!proxy?.isConnected)
-        throw new Error(`SSH connection '${id}' did not provide a live proxy`);
+        throw new SshConnectionFailure(
+          'transport',
+          `SSH connection '${id}' did not provide a live proxy`
+        );
       return proxy;
     },
   };
@@ -126,13 +133,18 @@ export function createHostService(options: CreateHostServiceOptions): HostServic
       },
     },
     runtime: {
-      prepare: (signal) => {
+      prepare: (deadline, { explicit }) => {
         scope.signal.throwIfAborted();
+        const link = options.ssh.manager.getProxy(id)?.connectionSignal;
+        const signal = link ? AbortSignal.any([deadline, link]) : deadline;
+        signal.throwIfAborted();
         const abort = () => {
           void provisioner.cancel();
         };
         signal.addEventListener('abort', abort, { once: true });
-        return waitWithSignal(provisioner.ensure(), signal).finally(() =>
+        // The supervisor prepares only when it holds no usable target: verify the daemon again.
+        provisioner.drop();
+        return waitWithSignal(provisioner.ensure({ explicit }), signal).finally(() =>
           signal.removeEventListener('abort', abort)
         );
       },
@@ -147,6 +159,7 @@ export function createHostService(options: CreateHostServiceOptions): HostServic
     client: options.client,
     log: (value, detail) =>
       options.logger?.debug?.('Host connection supervisor', { ...detail, ...value }),
+    logger: options.logger,
     onReady: (attachment) => {
       if (scope.disposed) return;
       const handshake = attachment.currentHandshake();
@@ -162,7 +175,10 @@ export function createHostService(options: CreateHostServiceOptions): HostServic
   const server = new RemoteHostWorkspaceServer({
     connectionId: id,
     scope,
-    owner: () => managed.supervisor.serverOperationOwner(),
+    owner: () =>
+      managed.supervisor.serverOperationOwner(
+        () => options.ssh.manager.getProxy(id)?.connectionSignal
+      ),
     state,
     host,
     installer,
@@ -196,7 +212,7 @@ export function createHostService(options: CreateHostServiceOptions): HostServic
               : runtimeHostUnavailable(
                   options.host,
                   'runtime-unavailable',
-                  'Host runtime is not currently usable'
+                  'The remote machine is not ready. Open Settings → Machines and click Connect if it is disconnected.'
                 );
         } else await managed.supervisor.awaitUsable(request?.signal);
         return managed.supervisor.attachment;

@@ -17,6 +17,8 @@ describe('editorContract', () => {
       'saveBuffer',
       'clearBuffer',
       'clearBuffers',
+      'retryFailedClears',
+      'getBuffer',
       'listBuffers',
     ]);
   });

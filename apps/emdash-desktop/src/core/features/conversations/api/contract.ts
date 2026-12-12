@@ -165,6 +165,7 @@ const conversationsAcpContract = defineContract({
   ),
   sessions: desktopAcpSessions,
   session: acpApiContract.session,
+  subagent: acpApiContract.subagent,
   terminalOutput: liveLog({
     key: conversationKey.extend({ terminalId: z.string() }),
   }),

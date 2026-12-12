@@ -27,6 +27,9 @@ describe('provenance rendering labels', () => {
     expect(provenanceSourceText({ kind: 'inferred', from: 'host default' })).toBe(
       'from the host default'
     );
+    expect(provenanceSourceText({ kind: 'inferred', from: 'app default' })).toBe(
+      'from the app settings'
+    );
     expect(provenanceSourceText({ kind: 'set' })).toBeNull();
     expect(provenanceSourceText({ kind: 'unresolvable' })).toBeNull();
   });
@@ -41,8 +44,6 @@ describe('provenance rendering labels', () => {
     expect(brokenSettingText('upstream', 'origin')).toBe(
       "Set to 'upstream' — not found, using 'origin'."
     );
-    expect(brokenSettingText('upstream', null)).toBe(
-      "Set to 'upstream' — not found, and no fallback could be inferred."
-    );
+    expect(brokenSettingText('upstream', null)).toBe("Set to 'upstream' — not found.");
   });
 });

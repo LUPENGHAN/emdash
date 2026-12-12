@@ -1,5 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { AutomationsService } from '@core/features/automations/api/node/automations-service';
+import { operationHostRef } from '@core/features/workspaces/api/node/operation-host-ref';
 import { workspaceRegistryTable as workspaces } from '@core/features/workspaces/api/node/registry';
 import {
   isLiveSourceRepository,
@@ -43,8 +44,15 @@ export async function archiveProject(
     .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)));
   appDbPokes.projects.poke({ projectId });
 
+  const host = operationHostRef({
+    repository: {
+      location: existing.repositoryLocation,
+      sshConnectionId: existing.repositorySshConnectionId,
+    },
+  });
+
   try {
-    await automations.removeProjectDeployments(projectId);
+    await automations.removeProjectDeployments(projectId, host);
   } catch (error) {
     await db
       .update(projects)
@@ -92,6 +100,7 @@ async function liveProject(
   | {
       archivedAt: string | null;
       repositoryLocation: 'local' | 'remote' | null;
+      repositorySshConnectionId: string | null;
       repositoryPath: string | null;
     }
   | undefined
@@ -100,6 +109,7 @@ async function liveProject(
     .select({
       archivedAt: projects.archivedAt,
       repositoryLocation: workspaces.location,
+      repositorySshConnectionId: workspaces.sshConnectionId,
       repositoryPath: workspaces.path,
     })
     .from(projects)

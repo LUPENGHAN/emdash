@@ -13,7 +13,12 @@ const alias = {
   '@tooling': resolve(__dirname, 'tooling'),
 };
 
-const skipBrowserProjects = Boolean(process.env.CI || process.env.EMDASH_TEST_SKIP_BROWSER);
+// CI omits the browser projects unless EMDASH_TEST_BROWSER_IN_CI opts in; the dedicated
+// browser-tests workflow sets it after provisioning Playwright. EMDASH_TEST_SKIP_BROWSER always
+// omits them, which is the escape hatch for local runs.
+const skipBrowserProjects = Boolean(
+  process.env.EMDASH_TEST_SKIP_BROWSER || (process.env.CI && !process.env.EMDASH_TEST_BROWSER_IN_CI)
+);
 
 // Node-environment Vitest projects run without Electron. Redirect better-sqlite3 to
 // the isolated system-Node build and make Electron unavailable unless a test injects it.
@@ -30,6 +35,7 @@ const systemNodeAlias = {
 const nodeSetupFiles = [
   resolve(__dirname, '../../tooling/vitest/setup-isolated-home.mjs'),
   resolve(__dirname, 'tooling/vitest/setup-app-config.ts'),
+  resolve(__dirname, '../../tooling/vitest/setup-fast-check.mjs'),
 ];
 
 export default defineConfig({
@@ -61,6 +67,7 @@ export default defineConfig({
             'src/renderer/tests/browser/**',
             'src/main/db/tests/migrations/**',
             'src/main/db/legacy-port/**/*.test.ts',
+            'src/main/bootstrap/**/*.db.test.ts',
             'src/main/core/**/*.db.test.ts',
           ],
         },
@@ -78,6 +85,7 @@ export default defineConfig({
           include: [
             'src/core/features/**/*.db.test.ts',
             'src/core/services/**/*.db.test.ts',
+            'src/main/bootstrap/**/*.db.test.ts',
             'src/main/core/**/*.db.test.ts',
             'src/main/db/legacy-port/**/*.test.ts',
             'src/main/host/**/*.db.test.ts',
@@ -115,12 +123,10 @@ export default defineConfig({
         test: {
           name: 'scripts',
           environment: 'node',
+          setupFiles: [resolve(__dirname, '../../tooling/vitest/setup-fast-check.mjs')],
           include: ['scripts/**/*.test.ts'],
         },
       },
-      // CI omits the browser project until Playwright provisioning is proven
-      // stable there. EMDASH_TEST_SKIP_BROWSER provides the same escape hatch
-      // for local runs.
       ...(skipBrowserProjects
         ? []
         : [

@@ -1,7 +1,17 @@
 import type { Unsubscribe } from '@emdash/shared';
-import { WireError, type WireMessage, type WireTransport } from '../protocol';
+import {
+  isWireError,
+  WireError,
+  type ChannelSwitchingTransport,
+  type WireMessage,
+  type WireTransport,
+} from '../protocol';
 
-export type ReplaceableTransport = WireTransport & {
+/**
+ * Switches between installed physical channels. It does not forward `onActivity`: observe the
+ * physical channel before installing it (see `WireTransport.onActivity`).
+ */
+export type ReplaceableTransport = ChannelSwitchingTransport & {
   readonly connected: boolean;
   readonly generation: number;
   readonly current: WireTransport | undefined;
@@ -72,7 +82,8 @@ export function replaceableTransport(): ReplaceableTransport {
       try {
         target.post(message);
       } catch (error) {
-        if (current === target) detach();
+        // An oversized message failed alone; the channel is fine.
+        if (current === target && !isWireError(error, 'TOO_LARGE')) detach();
         throw error;
       }
     },

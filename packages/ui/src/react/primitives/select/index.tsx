@@ -70,12 +70,19 @@ function SelectContent({
   alignOffset = 0,
   alignItemWithTrigger = false,
   collisionPadding = popupCollisionPadding,
+  collisionAvoidance,
   width = 'content-at-least-trigger',
   ...props
 }: SelectPrimitive.Popup.Props &
   Pick<
     SelectPrimitive.Positioner.Props,
-    'align' | 'alignOffset' | 'side' | 'sideOffset' | 'alignItemWithTrigger' | 'collisionPadding'
+    | 'align'
+    | 'alignOffset'
+    | 'side'
+    | 'sideOffset'
+    | 'alignItemWithTrigger'
+    | 'collisionPadding'
+    | 'collisionAvoidance'
   > & {
     width?: 'trigger' | 'content' | 'content-at-least-trigger';
   }) {
@@ -88,6 +95,7 @@ function SelectContent({
         alignOffset={alignOffset}
         alignItemWithTrigger={alignItemWithTrigger}
         collisionPadding={collisionPadding}
+        collisionAvoidance={collisionAvoidance}
         positionMethod="fixed"
         className={styles.positioner}
       >

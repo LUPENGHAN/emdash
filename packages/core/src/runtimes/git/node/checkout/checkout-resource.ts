@@ -1,5 +1,6 @@
 import type { Result, Unsubscribe } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
+import { runWithTimeout, type Clock } from '@emdash/shared/scheduling';
 import type { BlobSource } from '@emdash/wire/rpc';
 import { query, type ExposedMutationContext, type Query, type Revision } from '@emdash/wire/state';
 import type { PortableRelativePath } from '#primitives/path/api';
@@ -12,6 +13,7 @@ import {
   type Commit,
   type CommitFile,
   type DiffTarget,
+  type MergeBaseRange,
   type DownloadError,
   type DownloadMeta,
   type GitChange,
@@ -22,13 +24,21 @@ import {
 import type { CheckoutIdentity } from '#runtimes/git/node/allocation/identity';
 import type { GitOperationContext } from '#runtimes/git/node/exec/operation-context';
 import type { RepositoryResource } from '#runtimes/git/node/repository/repository-resource';
-import type { WorktreeWatchEffects } from '#runtimes/git/node/repository/watch-classifier';
-import type { IWatchService, WatchHandle } from '#services/fs-watch/api';
+import {
+  classifyGitWatchEvents,
+  type WorktreeWatchEffects,
+} from '#runtimes/git/node/repository/watch-classifier';
+import {
+  gitMetadataWatchProfile,
+  type IWatchService,
+  type WatchHandle,
+} from '#services/fs-watch/api';
 import { GitFileContentRegistry } from './file-content-registry';
 import type { GitCheckout } from './git-checkout';
 
 const WATCH_DEBOUNCE_MS = 100;
 const REVALIDATE_INTERVAL_MS = 5 * 60_000;
+const MUTATION_OBSERVATION_TIMEOUT_MS = 5_000;
 
 type CheckoutModel = typeof gitCheckoutContract.model;
 type CheckoutStateName = Extract<keyof CheckoutModel['states'], string>;
@@ -46,6 +56,7 @@ export type CheckoutResourceOptions = Readonly<{
   /** Workspace-content profile ignore globs; see `workspaceContentWatchIgnore`. */
   watchIgnore: readonly string[];
   onError?: (context: string, error: unknown) => void;
+  clock?: Clock;
   maxFileContentStates?: number;
 }>;
 
@@ -62,7 +73,9 @@ export class CheckoutResource {
   };
   private readonly fileContents: GitFileContentRegistry;
   private readonly worktreeWatch: WatchHandle;
+  private readonly gitDirWatch: WatchHandle | undefined;
   private readonly unregister: Unsubscribe;
+  private readonly clock?: Clock;
   private readonly onError: (context: string, error: unknown) => void;
   private disposed = false;
 
@@ -74,6 +87,7 @@ export class CheckoutResource {
     this.identity = options.identity;
     this.commands = options.commands;
     this.repository = options.repository;
+    this.clock = options.clock;
     this.onError = options.onError ?? (() => {});
     this.states = {
       status: this.computed('status', () => this.commands.getStatus()),
@@ -86,6 +100,7 @@ export class CheckoutResource {
       onError: this.onError,
     });
     this.worktreeWatch = this.attachWorktreeWatch(options.watcher, options.watchIgnore);
+    this.gitDirWatch = this.attachGitDirWatch(options.watcher);
     this.unregister = this.repository.registerCheckout(this);
   }
 
@@ -118,9 +133,17 @@ export class CheckoutResource {
     return this.commands.getChangedFiles(target);
   }
 
-  getMergeBase(baseOid: string, headOid: string) {
+  getMergeBase(range: MergeBaseRange): Promise<string>;
+  getMergeBase(baseOid: string, headOid: string): Promise<Result<{ oid: string }, GitCommandError>>;
+  getMergeBase(
+    rangeOrBaseOid: MergeBaseRange | string,
+    headOid?: string
+  ): Promise<string | Result<{ oid: string }, GitCommandError>> {
     this.assertActive();
-    return this.commands.getMergeBase(baseOid, headOid);
+    if (typeof rangeOrBaseOid === 'string') {
+      return this.commands.getMergeBase(rangeOrBaseOid, headOid!);
+    }
+    return this.commands.getMergeBase(rangeOrBaseOid);
   }
 
   getFile(
@@ -183,7 +206,9 @@ export class CheckoutResource {
 
   async revert(context: CheckoutMutationContext<'revert'>) {
     const result = await this.execute(() => this.commands.revert(context.input.paths));
-    if (result.success) this.contentChanged();
+    this.fileContents.invalidate(context.input.paths, 'index');
+    if (result.success) await this.settleContentChange(context);
+    else this.invalidate('status');
     return result;
   }
 
@@ -191,7 +216,9 @@ export class CheckoutResource {
     const result = await this.execute(() =>
       this.commands.revertAll({ includeUntracked: context.input.includeUntracked })
     );
-    if (result.success) this.contentChanged();
+    this.fileContents.invalidate('all', 'index');
+    if (result.success) await this.settleContentChange(context);
+    else this.invalidate('status');
     return result;
   }
 
@@ -211,7 +238,8 @@ export class CheckoutResource {
     const result = await this.execute(() =>
       this.commands.commit(context.input.message, context.input.options)
     );
-    this.historyChanged(result.success);
+    if (result.success) await this.settleHistoryChange(context);
+    else this.historyChanged();
     return result;
   }
 
@@ -285,7 +313,7 @@ export class CheckoutResource {
     if (this.disposed) return;
     this.disposed = true;
     this.unregister();
-    await this.worktreeWatch.release();
+    await Promise.all([this.worktreeWatch.release(), this.gitDirWatch?.release()]);
     await this.statesScope.dispose();
     this.fileContents.dispose();
   }
@@ -307,15 +335,46 @@ export class CheckoutResource {
     this.fileContents.invalidate(paths, 'index');
   }
 
-  private contentChanged(): void {
-    this.invalidate('status');
+  private settleContentChange(
+    context: CheckoutMutationContext<'revert' | 'revertAll'>
+  ): Promise<void> {
+    return this.observeMutationState(context, 'status');
   }
 
-  private historyChanged(success: boolean): void {
+  private async settleHistoryChange(context: CheckoutMutationContext<'commit'>): Promise<void> {
+    this.fileContents.invalidate('all', 'history');
+    this.repository.invalidate('refs');
+    await Promise.all([
+      this.observeMutationState(context, 'head'),
+      this.observeMutationState(context, 'status'),
+    ]);
+  }
+
+  private async observeMutationState(
+    context: CheckoutMutationContext<'revert' | 'revertAll' | 'commit'>,
+    name: CheckoutStateName
+  ): Promise<void> {
+    try {
+      await runWithTimeout(
+        async (signal) => {
+          const revision = await this.refresh(name, context.mutationId);
+          signal.throwIfAborted();
+          await context.observed(name, revision);
+        },
+        { timeoutMs: MUTATION_OBSERVATION_TIMEOUT_MS, clock: this.clock }
+      );
+    } catch (error) {
+      // Git already applied the change. Report the refresh problem and return the
+      // mutation result with whatever state cursors could be observed.
+      this.onError(`observe ${name} after mutation in ${this.identity.checkoutRoot}`, error);
+    }
+  }
+
+  private historyChanged(invalidateRefs = false): void {
     this.invalidate('status');
     this.invalidate('head');
     this.fileContents.invalidate('all', 'history');
-    if (success) this.repository.invalidate('refs');
+    if (invalidateRefs) this.repository.invalidate('refs');
   }
 
   private syncChanged(): void {
@@ -345,6 +404,38 @@ export class CheckoutResource {
       },
       (error: unknown) => {
         if (!this.disposed) this.onError(context, error);
+      }
+    );
+    return handle;
+  }
+
+  /**
+   * A linked worktree's own Git folder (`<common>/worktrees/<name>`) holds its `index` and `HEAD`.
+   * The repository's recursive watch misses changes there when `worktrees/` was created after that
+   * watch started (Linux inotify), so the checkout watches the folder itself, which exists by now.
+   */
+  private attachGitDirWatch(watcher: IWatchService): WatchHandle | undefined {
+    const { gitDir, gitCommonDir, checkoutId, checkoutRoot } = this.identity;
+    if (gitDir === gitCommonDir) return undefined; // Identity paths are canonical.
+    const layout = {
+      gitCommonDir,
+      worktrees: [{ id: checkoutId, gitDir, worktree: checkoutRoot }],
+    };
+    const apply = (effects: WorktreeWatchEffects | undefined) => {
+      if (effects && !this.disposed) this.applyRepositoryWatchEffects(effects);
+    };
+    const handle = watcher.watch(
+      gitDir,
+      (events) => apply(classifyGitWatchEvents(events, layout).worktrees.get(checkoutId)),
+      { ...gitMetadataWatchProfile(), onResync: () => apply({ status: true, head: true }) }
+    );
+    void handle.ready().then(
+      (attached) => {
+        if (attached.success) apply({ status: true, head: true });
+        else if (!this.disposed) this.onError(`watch ${gitDir}`, attached.error);
+      },
+      (error: unknown) => {
+        if (!this.disposed) this.onError(`watch ${gitDir}`, error);
       }
     );
     return handle;

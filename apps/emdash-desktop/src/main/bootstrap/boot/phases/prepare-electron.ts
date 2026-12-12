@@ -4,6 +4,7 @@ import { IS_LIVE } from '@core/primitives/app-identity/api/app-identity';
 import { initializeFileLogger, registerProcessErrorLogging } from '@main/host/file-logger';
 import { registerAppScheme } from '@main/host/protocol';
 import { log } from '@main/lib/logger';
+import { isBootSettled } from '../../core/boot-status';
 import type { AppConfig } from '../../core/config';
 import { step } from '../../core/phase';
 import { BootAborted, type BootSignals } from '../types';
@@ -11,7 +12,8 @@ import { BootAborted, type BootSignals } from '../types';
 export async function prepareElectron(config: AppConfig, signals: BootSignals): Promise<void> {
   registerAppScheme();
   initializeFileLogger();
-  registerProcessErrorLogging(log);
+  // Until boot settles, the boot failure path records the cause and opens Recovery.
+  registerProcessErrorLogging(log, { exitOnUnhandledRejection: isBootSettled });
 
   app.on('second-instance', () => {
     if (signals.windowPhaseReady) void showMainWindow();

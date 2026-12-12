@@ -39,6 +39,7 @@ const SOURCE_LABELS: Record<string, string> = {
   'only host-matching account': 'from the only matching account',
   'no host-matching account': 'no account matches this repository',
   'host default': 'from the host default',
+  'app default': 'from the app settings',
   'built-in default': 'from the built-in default',
 };
 
@@ -50,6 +51,6 @@ export function provenanceSourceText(provenance: Provenance): string | null {
 
 export function brokenSettingText(staleValue: string, effectiveValue: string | null): string {
   return effectiveValue === null
-    ? `Set to '${staleValue}' — not found, and no fallback could be inferred.`
+    ? `Set to '${staleValue}' — not found.`
     : `Set to '${staleValue}' — not found, using '${effectiveValue}'.`;
 }

@@ -7,6 +7,7 @@ import {
   HostDependenciesRuntime,
 } from '@emdash/core/services/host-dependencies/node';
 import { ok } from '@emdash/shared';
+import { noopLogger } from '@emdash/shared/logger';
 import { createTestWire } from '@emdash/wire/testing';
 import { expect, it, vi } from 'vitest';
 import { agentsContract } from '@core/features/agents/api';
@@ -52,6 +53,8 @@ it('serves concurrent agent reads during slow Windows discovery within the Wire 
     createAgentsWireController({
       operations,
       runtimes: { client: async () => ok({ hostDependencies: dependencies.client }) } as never,
+      providerSettings: { getItem: async () => undefined, getAll: async () => ({}) } as never,
+      logger: noopLogger,
     })
   );
   try {
@@ -70,7 +73,8 @@ it('serves concurrent agent reads during slow Windows discovery within the Wire 
         outcome = { error };
       }
     );
-    await vi.advanceTimersByTimeAsync(3_000);
+    // At 400 ms per lookup, the full registry takes about 6 s in batches of four.
+    await vi.advanceTimersByTimeAsync(8_000);
     expect(outcome).toMatchObject({
       value: [
         { success: true },

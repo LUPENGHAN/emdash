@@ -1,5 +1,12 @@
 import type { Unsubscribe } from '@emdash/shared';
-import { isWireMessage, type WireMessage, type WireTransport } from '../protocol';
+import { markReceivedCopy } from '../ownership';
+import {
+  isWireMessage,
+  WireError,
+  type WireMessage,
+  type WireOutbound,
+  type WireTransport,
+} from '../protocol';
 
 type ReadableLike = {
   on(event: 'data', cb: (chunk: Uint8Array | string) => void): unknown;
@@ -7,7 +14,13 @@ type ReadableLike = {
 };
 
 type WritableLike = {
+  /** Node streams return false once their buffer is full; anything else counts as accepted. */
   write(chunk: string | Uint8Array): unknown;
+  /**
+   * When present, the transport exposes `outbound` backpressure (see `WireOutbound`), and an
+   * output that errors or closes ends the transport even if the input stays open.
+   */
+  on?(event: 'drain' | 'error' | 'close', cb: () => void): unknown;
 };
 
 type Bytes = Uint8Array<ArrayBufferLike>;
@@ -21,6 +34,7 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export function streamTransport(input: ReadableLike, output: WritableLike): WireTransport {
   const messageListeners = new Set<(message: WireMessage) => void>();
   const disconnectListeners = new Set<() => void>();
+  const activityListeners = new Set<() => void>();
   let buffer: Bytes = new Uint8Array(0);
   let disconnected = false;
 
@@ -32,6 +46,7 @@ export function streamTransport(input: ReadableLike, output: WritableLike): Wire
 
   input.on('data', (chunk) => {
     if (disconnected) return;
+    for (const listener of activityListeners) listener();
     buffer = concat(buffer, normalizeChunk(chunk));
     try {
       buffer = emitParsedFrames(buffer, messageListeners, notifyDisconnect);
@@ -43,11 +58,40 @@ export function streamTransport(input: ReadableLike, output: WritableLike): Wire
   input.on('end', notifyDisconnect);
   input.on('error', notifyDisconnect);
 
+  const drainListeners = new Set<() => void>();
+  let outbound: WireOutbound | undefined;
+  if (typeof output.on === 'function') {
+    output.on('drain', () => {
+      if (disconnected) return;
+      for (const listener of drainListeners) listener();
+    });
+    output.on('error', notifyDisconnect);
+    output.on('close', notifyDisconnect);
+    outbound = {
+      encode: encodeWireFrame,
+      write(frame) {
+        if (disconnected) throw new Error('Stream transport disconnected');
+        try {
+          return output.write(frame) !== false;
+        } catch (error) {
+          // A stream that cannot be written to is gone, whatever its input does.
+          notifyDisconnect();
+          throw error;
+        }
+      },
+      onDrain(cb): Unsubscribe {
+        drainListeners.add(cb);
+        return () => drainListeners.delete(cb);
+      },
+    };
+  }
+
   return {
     post(message) {
       if (disconnected) throw new Error('Stream transport disconnected');
       output.write(encodeWireFrame(message));
     },
+    ...(outbound ? { outbound } : {}),
     onMessage(cb): Unsubscribe {
       messageListeners.add(cb);
       return () => messageListeners.delete(cb);
@@ -56,10 +100,16 @@ export function streamTransport(input: ReadableLike, output: WritableLike): Wire
       disconnectListeners.add(cb);
       return () => disconnectListeners.delete(cb);
     },
+    onActivity(cb): Unsubscribe {
+      activityListeners.add(cb);
+      return () => activityListeners.delete(cb);
+    },
     close() {
       notifyDisconnect();
       messageListeners.clear();
+      activityListeners.clear();
       disconnectListeners.clear();
+      drainListeners.clear();
       buffer = new Uint8Array(0);
     },
   };
@@ -74,6 +124,8 @@ export function encodeWireFrame(message: WireMessage): Uint8Array<ArrayBuffer> {
       seq: message.seq,
     });
     const body = message.data;
+    assertFrameSize(header.byteLength);
+    assertFrameSize(body.byteLength);
     const frame = new Uint8Array(
       HEADER_BYTES + header.byteLength + BODY_LENGTH_BYTES + body.byteLength
     );
@@ -86,6 +138,7 @@ export function encodeWireFrame(message: WireMessage): Uint8Array<ArrayBuffer> {
   }
 
   const header = encodeJson(message);
+  assertFrameSize(header.byteLength);
   const frame = new Uint8Array(HEADER_BYTES + header.byteLength);
   frame[0] = FRAME_JSON;
   writeU32(frame, 1, header.byteLength);
@@ -103,6 +156,19 @@ export function decodeWireFrame(bytes: Uint8Array): WireMessage | null {
     () => (invalid = true)
   );
   return invalid || rest.byteLength > 0 ? null : decoded;
+}
+
+/**
+ * The decoder drops the whole stream on a frame part over `MAX_FRAME_BYTES` (a misbehaving peer).
+ * A well-behaved sender never emits one: it fails this one message instead, measured on the
+ * encoded bytes (JSON escaping can double a string, or more).
+ */
+function assertFrameSize(byteLength: number): void {
+  if (byteLength <= MAX_FRAME_BYTES) return;
+  throw new WireError(
+    'TOO_LARGE',
+    `Wire message is ${byteLength} bytes encoded, over the ${MAX_FRAME_BYTES}-byte frame limit`
+  );
 }
 
 function emitParsedFrames(
@@ -162,11 +228,21 @@ function emitParsedMessage(
     ? { ...(parsed as Record<string, unknown>), data: new Uint8Array(body) }
     : parsed;
   if (!isWireMessage(message)) return;
+  // Freshly parsed: the receiver's own copy, if it has a single reader (see ownership.ts).
+  if (listeners.size === 1) markReceivedCopy(message);
   for (const listener of listeners) listener(message);
 }
 
 function encodeJson(value: unknown): Uint8Array {
-  return encodeText(JSON.stringify(value));
+  let text: string;
+  try {
+    text = JSON.stringify(value);
+  } catch (error) {
+    // Past V8's string limit (about 512 MiB, reachable through escaping) stringify throws.
+    if (!(error instanceof RangeError)) throw error;
+    throw new WireError('TOO_LARGE', 'Wire message is too large to encode', { cause: error });
+  }
+  return encodeText(text);
 }
 
 function concat(left: Bytes, right: Bytes): Bytes {

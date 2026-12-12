@@ -13,8 +13,15 @@ export const PROBE_FAST_INTERVAL_MS = 1_000;
 export const PROBE_STEADY_INTERVAL_MS = 15_000;
 const PROBE_TIMEOUT_MS = 500;
 const PROBE_FAILURES_TO_CLOSE = 2;
+/**
+ * A URL can arrive split across PTY reads (`http://localhost:30` + `00/`), and its prefix already
+ * matches URL_PATTERN with a wrong port or path. A URL only grows by non-whitespace characters,
+ * so wait for a terminator or an idle interval, but never let progress output renew the hold
+ * beyond two intervals from the first match.
+ */
+export const URL_SETTLE_MS = 100;
 const URL_PATTERN =
-  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[[0-9a-f:]+\])(?::\d{2,5})?(?:\/\S*)?/gi;
+  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[[0-9a-f:]+\])(?::\d{2,5})?(?:\/[^\s\x1b]*)?/gi;
 const LISTEN_PATTERN =
   /\blisten(?:ing)?\s+(?:on|to)\s+(?:(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]))?:(\d{1,5})(?=\s|$|[,;)])/gi;
 const MAX_BUFFER = 4096;
@@ -57,19 +64,22 @@ export function wireTerminalUrlDetector({
 }): () => void {
   let buffer = '';
   let stopped = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let pending: { start: number; deadline: number } | undefined;
+  const controls = { tail: '' };
   const detected = new Map<string, DetectedPreviewUrl>();
   const stopProbes = new Map<string, () => void>();
-  const pending = new Set<string>();
-
-  const stopAllProbes = () => {
-    for (const stop of stopProbes.values()) stop();
-    stopProbes.clear();
-  };
+  const pendingHttpProbes = new Set<string>();
 
   const stop = () => {
     stopped = true;
     buffer = '';
-    stopAllProbes();
+    pending = undefined;
+    controls.tail = '';
+    clearTimeout(settleTimer);
+    for (const stopProbe of stopProbes.values()) stopProbe();
+    stopProbes.clear();
+    pendingHttpProbes.clear();
   };
 
   pty.onExit(() => {
@@ -78,40 +88,32 @@ export function wireTerminalUrlDetector({
     void onSourceClosed?.({ reason: 'pty-exit' });
   });
 
-  pty.onData((chunk) => {
+  const register = (parsed: DetectedPreviewUrl) => {
+    const key = detectedKey(parsed);
+    if (stopped || detected.has(key)) return;
+
+    detected.set(key, parsed);
+    void onDetected(parsed);
     if (stopped) return;
-    buffer += chunk;
-    if (buffer.length > MAX_BUFFER) {
-      buffer = buffer.slice(-MAX_BUFFER);
+
+    if (probeLocalPorts) {
+      stopProbes.set(
+        key,
+        startProbe(parsed, portProbe, () => {
+          stopProbes.delete(key);
+          detected.delete(key);
+          // Drop old detections, but keep a newer URL that's still being assembled.
+          buffer = pending ? buffer.slice(pending.start) : '';
+          if (pending) pending.start = 0;
+          void onSourceClosed?.({ reason: 'local-probe-failed', server: parsed });
+        })
+      );
     }
+  };
 
-    const clean = stripTerminalControls(buffer);
-    const register = (parsed: DetectedPreviewUrl) => {
-      const key = detectedKey(parsed);
-      if (stopped || detected.has(key)) return;
-      detected.set(key, parsed);
-      void onDetected(parsed);
-
-      if (probeLocalPorts) {
-        stopProbes.set(
-          key,
-          startProbe(parsed, portProbe, () => {
-            stopProbes.delete(key);
-            detected.delete(key);
-            buffer = '';
-            void onSourceClosed?.({ reason: 'local-probe-failed', server: parsed });
-          })
-        );
-      }
-    };
-
-    for (const match of clean.matchAll(URL_PATTERN)) {
-      const parsed = parsePreviewUrl(match[0]);
-      if (parsed) register(parsed);
-    }
-
+  const scanListenAddresses = () => {
     // Wait for a complete line so a port split across PTY chunks is not truncated.
-    const completeLines = clean.slice(0, clean.lastIndexOf('\n') + 1);
+    const completeLines = buffer.slice(0, buffer.lastIndexOf('\n') + 1);
     for (const match of completeLines.matchAll(LISTEN_PATTERN)) {
       const port = Number(match[2]);
       if (port < 1 || port > 65535) continue;
@@ -119,28 +121,116 @@ export function wireTerminalUrlDetector({
       if (!host) continue;
       const server: DetectedPreviewUrl = { protocol: 'http:', host, port, urlPath: '/' };
       const key = detectedKey(server);
-      if (detected.has(key) || pending.has(key)) continue;
-      pending.add(key);
+      if (detected.has(key) || pendingHttpProbes.has(key)) continue;
+      pendingHttpProbes.add(key);
       void httpProbe(host, port)
         .then((isHttp) => {
-          pending.delete(key);
+          pendingHttpProbes.delete(key);
           if (isHttp) register(server);
         })
         .catch(() => {
-          pending.delete(key);
+          pendingHttpProbes.delete(key);
         });
+    }
+  };
+
+  // Only hold matches whose start survives the upcoming trim.
+  const scan = (flush: boolean, trim = 0) => {
+    const settledEnd = flush ? buffer.length : lastWhitespaceIndex(buffer);
+    for (const match of buffer.matchAll(URL_PATTERN)) {
+      const parsed = parsePreviewUrl(match[0]);
+      if (!parsed) continue;
+
+      const key = detectedKey(parsed);
+      if (detected.has(key)) continue;
+
+      if (match.index >= trim && match.index + match[0].length > settledEnd) {
+        pending = {
+          start: match.index - trim,
+          deadline:
+            pending?.start === match.index
+              ? pending.deadline
+              : performance.now() + 2 * URL_SETTLE_MS,
+        };
+        return;
+      }
+
+      register(parsed);
+      if (stopped) return;
+    }
+
+    pending = undefined;
+  };
+
+  pty.onData((chunk) => {
+    if (stopped) return;
+    buffer += stripTerminalControls(chunk, controls);
+
+    clearTimeout(settleTimer);
+    const trim = Math.max(0, buffer.length - MAX_BUFFER);
+    scan(false, trim);
+    if (stopped) return;
+    scanListenAddresses();
+    buffer = buffer.slice(trim);
+    if (pending) {
+      const delay = Math.min(URL_SETTLE_MS, pending.deadline - performance.now());
+      if (delay <= 0) scan(true);
+      else {
+        settleTimer = setTimeout(() => scan(true), delay);
+        settleTimer.unref?.();
+      }
     }
   });
 
   return stop;
 }
 
-function stripTerminalControls(value: string): string {
-  return value
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
-    .replace(/\r/g, '')
-    .replace(/\x1b\][^\x07]*\x07/g, '')
-    .replace(/\x1b\][^\x1b]*\x1b\\/g, '');
+function lastWhitespaceIndex(value: string): number {
+  for (let index = value.length - 1; index >= 0; index--) {
+    if (/\s/.test(value[index]!)) return index;
+  }
+  return -1;
+}
+
+// Match an OSC through its first BEL/ST *or end of input*: even repeated unterminated OSCs
+// take one pass. Across reads keep only the introducer (and any half of ST), never the payload.
+const TERMINAL_CONTROL = new RegExp(
+  [
+    /(?:\x1b\]|\x9d).*?(\x07|\x1b\\|\x9c|$)/.source,
+    /(?:\x1b\[|\x9b)[0-?]*[ -/]*([@-~]|$)/.source,
+    /\x1b[ -/]+([0-~]|$)/.source, // Intermediate-byte escapes, including charset designations.
+    /(\x1b[=>]|[\x0e\x0f])|\x1b[78M]|\x1b$|\r/.source, // Keypad/shift vs. cursor controls.
+  ].join('|'),
+  'gs'
+);
+
+export function stripTerminalControls(value: string, stream?: { tail: string }): string {
+  const boundary = stream ? ' ' : '';
+  const text = stream ? stream.tail + value : value.replace(/\r/g, '');
+  if (stream) stream.tail = '';
+  return text.replace(
+    TERMINAL_CONTROL,
+    (
+      control,
+      oscEnd?: string,
+      csiFinal?: string,
+      designationFinal?: string,
+      keypadOrShift?: string
+    ) => {
+      if (oscEnd === '') {
+        if (!stream) return control;
+        stream.tail = control.endsWith('\x1b') ? '\x1b]\x1b' : '\x1b]';
+        return boundary;
+      }
+      if (csiFinal === '' || designationFinal === '' || control === '\x1b') {
+        if (!stream) return control;
+        // A designation needs only ESC and one intermediate to resume at the next byte.
+        stream.tail = csiFinal === '' ? '\x1b[' : control.slice(0, 2);
+        return '';
+      }
+      return csiFinal === 'm' || designationFinal || keypadOrShift ? '' : boundary;
+    }
+  );
 }
 
 function parsePreviewUrl(raw: string): DetectedPreviewUrl | null {

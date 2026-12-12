@@ -5,6 +5,7 @@ import {
   reconnectingTransport,
   webSocketTransport,
   type DomPortLike,
+  type WireTransport,
 } from '@emdash/wire/rpc';
 import { DESKTOP_WIRE_CHANNEL } from '@core/manifests/shared/wire-channels';
 import { resetWireConnection, seedWireConnection } from '@core/primitives/wire/browser/connection';
@@ -25,6 +26,21 @@ const BROWSER_RECONNECT_ATTEMPTS = 20;
  */
 const RESUME_RECONNECT_AFTER_MS = 15_000;
 
+let markBackendAnswered: () => void = () => {};
+const backendAnswered = new Promise<void>((resolve) => {
+  markBackendAnswered = resolve;
+});
+
+/**
+ * Resolves on the first frame the main process sends over the desktop wire port. Main sends a
+ * frame only when a controller's work settles, and until the backend registers its controllers
+ * all work is parked (see `desktop-wire.ts`), so this cannot resolve before the backend answers.
+ * Client-side timeouts, cancellations and paused queries settle locally and receive no frame.
+ */
+export function desktopBackendAnswered(): Promise<void> {
+  return backendAnswered;
+}
+
 /**
  * The production seed: called once by the renderer bootstrap before React mounts.
  * This is the only host-owned wire code — port acquisition over the Electron
@@ -36,7 +52,8 @@ export function seedDesktopWire(): void {
     if (isBrowserHost) return connectBrowser();
     const portPromise = awaitWirePort(window, { channel: DESKTOP_WIRE_CHANNEL });
     await window.electronAPI.requestWirePort(DESKTOP_WIRE_CHANNEL);
-    return connect(domPortTransport((await portPromise) as DomPortLike));
+    const transport = domPortTransport((await portPromise) as DomPortLike);
+    return connect(observeFirstFrame(transport, markBackendAnswered));
   });
 }
 
@@ -82,7 +99,9 @@ async function connectBrowser() {
   window.addEventListener('online', () => {
     if (current?.readyState === WebSocket.OPEN) current.close();
   });
-  return connect(transport, { callTimeoutMs: BROWSER_CALL_TIMEOUT_MS });
+  return connect(observeFirstFrame(transport, markBackendAnswered), {
+    callTimeoutMs: BROWSER_CALL_TIMEOUT_MS,
+  });
 }
 
 async function openBrowserSocket(): Promise<WebSocket> {
@@ -114,6 +133,25 @@ async function reloadIfSignedOut(): Promise<void> {
   } catch {
     // Unreachable: keep reconnecting.
   }
+}
+
+/** Calls `onFirstFrame` when the peer's first frame arrives, before the connection sees it. */
+export function observeFirstFrame(
+  transport: WireTransport,
+  onFirstFrame: () => void
+): WireTransport {
+  let seen = false;
+  return {
+    ...transport,
+    onMessage: (cb) =>
+      transport.onMessage((message) => {
+        if (!seen) {
+          seen = true;
+          onFirstFrame();
+        }
+        cb(message);
+      }),
+  };
 }
 
 // Dev-server edits to seeding modules must not leave a stale connection behind.

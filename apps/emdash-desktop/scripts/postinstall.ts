@@ -24,7 +24,14 @@ function getPnpmCommand(extraArgs: string[]): { command: string; args: string[] 
 // can stay Electron-compiled at all times. The absolute --dir keeps the
 // install anchored regardless of cwd.
 const sideProjectDir = path.join(appRoot, 'tooling', 'node-deps');
-const pnpm = getPnpmCommand(['--dir', sideProjectDir, 'install']);
+// Release deploy enables injection for its own install. This independent
+// workspace has a non-injected lockfile, even when called from that deploy.
+const pnpm = getPnpmCommand([
+  '--dir',
+  sideProjectDir,
+  '--config.inject-workspace-packages=false',
+  'install',
+]);
 const toolingInstall = spawnSync(pnpm.command, pnpm.args, {
   stdio: 'inherit',
   cwd: appRoot,
@@ -100,8 +107,9 @@ function runElectronRebuild(onlyModules: string[]) {
   process.exit(typeof result.status === 'number' ? result.status : 1);
 }
 
-// Only better-sqlite3 needs an Electron-ABI build (fetched as a prebuild when
-// upstream ships one for the current Electron ABI). node-pty is a pure N-API
+// better-sqlite3 13 ships Node-API prebuilds that Node and Electron both load,
+// so this rebuild compiles nothing where one matches the platform; it still
+// builds from source elsewhere. node-pty is a pure N-API
 // addon — its one install-time binary serves both the Node and Electron
 // runtimes — so it is never rebuilt here, and EMDASH_DISABLE_PTY needs no
 // postinstall handling anymore.

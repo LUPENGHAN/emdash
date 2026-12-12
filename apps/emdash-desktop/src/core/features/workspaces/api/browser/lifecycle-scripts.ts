@@ -4,7 +4,6 @@ import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { toast } from '@emdash/ui/react/primitives';
 import { ReplicaLog } from '@emdash/wire/live';
 import { observe, pin, remote, type RemoteModel } from '@emdash/wire/state';
-import type { Terminal } from '@xterm/xterm';
 import { action, computed, makeObservable, observable, onBecomeObserved, runInAction } from 'mobx';
 import { watchFileContent } from '@core/features/files/api/browser/file-content';
 import { getProjectsWireClient } from '@core/features/projects/api/browser/client';
@@ -131,6 +130,8 @@ export class LifecycleScriptsStore implements TabViewProvider<LifecycleScriptSto
   private readonly _unsubscribes: Array<() => void> = [];
   private runsScope: Scope | null = null;
   private runsRemote: RemoteModel<typeof lifecycleScriptsWireContract.runs> | null = null;
+  /** Latest runs snapshot, kept so tabs created after it arrived start with the right status. */
+  private lastRuns: ScriptRuns | undefined = undefined;
   scripts = observable.map<string, LifecycleScriptStore>();
   tabOrder: string[] = [];
   activeTabId: string | undefined = undefined;
@@ -296,6 +297,7 @@ export class LifecycleScriptsStore implements TabViewProvider<LifecycleScriptSto
           Object.assign(existing.data, data);
         } else {
           const store = new LifecycleScriptStore(data, this.projectId, this.workspaceId);
+          store.setStatus(this.statusFor(entry.type));
           this.scripts.set(entry.id, store);
           addTabId(this, entry.id);
         }
@@ -318,6 +320,7 @@ export class LifecycleScriptsStore implements TabViewProvider<LifecycleScriptSto
     void this.runsRemote?.dispose();
     this.runsScope = null;
     this.runsRemote = null;
+    this.lastRuns = undefined;
     for (const script of this.scripts.values()) {
       script.dispose();
     }
@@ -354,12 +357,17 @@ export class LifecycleScriptsStore implements TabViewProvider<LifecycleScriptSto
   }
 
   private handleRunsState(runs: ScriptRuns): void {
+    this.lastRuns = runs;
     runInAction(() => {
       for (const script of this.scripts.values()) {
-        const run = runs[script.data.type];
-        script.setStatus(run ? toScriptStatus(run.status) : 'idle');
+        script.setStatus(this.statusFor(script.data.type));
       }
     });
+  }
+
+  private statusFor(type: ScriptType): LifecycleScriptStatus {
+    const run = this.lastRuns?.[type];
+    return run ? toScriptStatus(run.status) : 'idle';
   }
 }
 
@@ -377,8 +385,10 @@ function toScriptStatus(status: ScriptRuns[string]['status']): LifecycleScriptSt
   }
 }
 
-function createScriptsConnector(workspaceId: string, script: ScriptType): FrontendPtyConnector {
-  let logBinding: ReplicaLog | null = null;
+export function createScriptsConnector(
+  workspaceId: string,
+  script: ScriptType
+): FrontendPtyConnector {
   let clientPromise: ReturnType<typeof getLifecycleScriptsClient> | null = null;
   const client = () => {
     clientPromise ??= getLifecycleScriptsClient();
@@ -386,15 +396,19 @@ function createScriptsConnector(workspaceId: string, script: ScriptType): Fronte
   };
 
   return {
-    async connect(terminal: Terminal) {
+    async connect(terminal) {
       const runtime = await client();
-      logBinding = new ReplicaLog(runtime.output.handle({ workspaceId, script }), {
+      const binding = new ReplicaLog(runtime.output.handle({ workspaceId, script }), {
         store: createXtermLogSink(terminal),
       });
-      await logBinding.ready;
+      try {
+        await binding.ready;
+      } catch (error) {
+        void binding.dispose();
+        throw error;
+      }
       return () => {
-        void logBinding?.dispose();
-        logBinding = null;
+        void binding.dispose();
       };
     },
     sendInput(data: string) {

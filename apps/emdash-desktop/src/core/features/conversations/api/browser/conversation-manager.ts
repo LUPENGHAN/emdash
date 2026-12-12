@@ -4,7 +4,6 @@ import type { TuiSessionList } from '@emdash/core/runtimes/tui-agents/api';
 import { createScope, type Disposable } from '@emdash/shared/concurrency';
 import { ReplicaLog } from '@emdash/wire/live';
 import { observe, remote } from '@emdash/wire/state';
-import type { Terminal } from '@xterm/xterm';
 import { action, computed, makeObservable, observable, reaction, runInAction } from 'mobx';
 import { conversationsContract } from '@core/features/conversations/api';
 // TODO(conversations-extraction): Inject file-link handlers instead of importing task editor plumbing.
@@ -14,8 +13,13 @@ import {
   type LiveRuntimeObservation,
 } from '@core/features/projects/api/browser/live-runtime-observation';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
+import { FailedInputLog } from '@core/features/terminals/api/browser/pty/dropped-input-log';
 import type { FrontendPtyConnector } from '@core/features/terminals/api/browser/pty/pty';
-import { PtySession } from '@core/features/terminals/api/browser/pty/pty-session';
+import {
+  HELD_INPUT_MAX_AGE_MS,
+  HELD_INPUT_MAX_CHARS,
+  PtySession,
+} from '@core/features/terminals/api/browser/pty/pty-session';
 import { createXtermLogSink } from '@core/features/terminals/api/browser/pty/xterm-log-sink';
 import { type AgentStatus, type NotificationType } from '@core/primitives/agents/api';
 import { Resource } from '@core/primitives/async-resource/browser/resource';
@@ -24,8 +28,8 @@ import {
   type ConversationEvent,
   type CreateConversationParams,
 } from '@core/primitives/conversations/api';
-import { log } from '@core/primitives/logging/browser/logger';
 import { makePtySessionId } from '@core/primitives/pty/api';
+import { notifyPtyInputRefused } from '@core/primitives/pty/browser/notify-input-refused';
 import { getConversationsClient } from './client';
 
 /**
@@ -569,7 +573,16 @@ export class ConversationManagerStore implements Disposable {
       handlers.onOpenFile,
       handlers.onOpenExternal,
       connector,
-      () => this.hostAccess?.liveAction.kind !== 'disabled'
+      () => this.hostAccess?.liveAction.kind !== 'disabled',
+      conversation.type === 'acp'
+        ? undefined
+        : {
+            onInputRefused: (reason) =>
+              notifyPtyInputRefused(reason, {
+                maxChars: HELD_INPUT_MAX_CHARS,
+                maxAgeMs: HELD_INPUT_MAX_AGE_MS,
+              }),
+          }
     );
   }
 }
@@ -589,48 +602,47 @@ function createNoopConnector(): FrontendPtyConnector {
   };
 }
 
-function createTuiAgentsConnector(
+export function createTuiAgentsConnector(
   conversationId: string,
   generation: () => number | undefined
 ): FrontendPtyConnector {
-  let logBinding: ReplicaLog | null = null;
   let clientPromise: ReturnType<typeof getConversationsClient> | null = null;
+  const failedInput = new FailedInputLog(
+    'ConversationManagerStore: TUI input calls failed or could not be confirmed',
+    { conversationId }
+  );
   const client = () => {
     clientPromise ??= getConversationsClient();
     return clientPromise;
   };
   return {
-    async connect(terminal: Terminal) {
+    async connect(terminal) {
       const runtime = await client();
-      logBinding = new ReplicaLog(runtime.tui.output.handle({ conversationId }), {
+      const binding = new ReplicaLog(runtime.tui.output.handle({ conversationId }), {
         store: createXtermLogSink(terminal),
       });
-      await logBinding.ready;
+      try {
+        await binding.ready;
+      } catch (error) {
+        void binding.dispose();
+        throw error;
+      }
       return () => {
-        void logBinding?.dispose();
-        logBinding = null;
+        failedInput.flush();
+        void binding.dispose();
       };
     },
     sendInput(data: string) {
       const sentGeneration = generation();
-      if (sentGeneration === undefined) return;
-      void client()
-        .then(async (runtime) => {
-          if (generation() !== sentGeneration) return;
-          const result = await runtime.tui.sendInput({ conversationId, data });
-          if (!result.success) {
-            log.warn('ConversationManagerStore: TUI input failed', {
-              conversationId,
-              error: result.error,
-            });
-          }
-        })
-        .catch((error) => {
-          log.warn('ConversationManagerStore: failed to send TUI input', {
-            conversationId,
-            error,
-          });
-        });
+      void failedInput.track(data, async () => {
+        if (sentGeneration === undefined) return;
+        const runtime = await client();
+        if (generation() !== sentGeneration) return;
+        return runtime.tui.sendInput({ conversationId, data });
+      });
+    },
+    flushInput() {
+      failedInput.flush();
     },
     resize(cols: number, rows: number) {
       void client().then((runtime) => runtime.tui.resize({ conversationId, cols, rows }));

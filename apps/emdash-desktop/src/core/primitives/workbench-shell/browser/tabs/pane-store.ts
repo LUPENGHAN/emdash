@@ -100,6 +100,12 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
   private readonly _layoutOpener:
     | ((kind: string, args: Record<string, unknown>, config?: TabOpenOptions) => void)
     | null;
+  private readonly _paneForTab: (id: string) => PaneStore<R> | undefined;
+  /**
+   * Returns true when a single-mount tab with this kind + resourceKey is open.
+   * Injected by PaneLayoutStore to scan every pane; defaults to this pane only.
+   */
+  private readonly _isSingleMountOpen: (kind: string, key: string) => boolean;
   private readonly _closedTabHistory: Array<{
     desc: TabDescriptor;
     index: number;
@@ -120,12 +126,17 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
     ctx: TabViewContext,
     opts?: {
       layoutOpener?: (kind: string, args: Record<string, unknown>, config?: TabOpenOptions) => void;
+      paneForTab?: (id: string) => PaneStore<R> | undefined;
+      isSingleMountOpen?: (kind: string, key: string) => boolean;
       isViewActive?: () => boolean;
     }
   ) {
     this.registry = registry;
     this._ctx = ctx;
     this._layoutOpener = opts?.layoutOpener ?? null;
+    this._paneForTab = opts?.paneForTab ?? (() => this);
+    this._isSingleMountOpen =
+      opts?.isSingleMountOpen ?? ((kind, key) => !!this.findSingleMountEntry(kind, key));
     this._isViewActive = opts?.isViewActive ?? (() => false);
 
     makeObservable(this, {
@@ -421,7 +432,7 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
 
   closeOthers(tabId: string): void {
     const toClose = this.tabOrder.filter((id) => id !== tabId);
-    for (const id of toClose) this._removeTab(id, { userInitiated: true });
+    for (const id of toClose) this._removeTab(id, { userInitiated: true, keptTabId: tabId });
   }
 
   requestRename(tabId: string): void {
@@ -647,20 +658,32 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
     }
   }
 
+  /**
+   * Reopens the most recently closed tab. A single-mount tab whose resource is
+   * open again (in any pane) is skipped in favour of the next closed tab, so a
+   * reopen never creates a second tab for the same resource.
+   */
   reopenClosedTab(): void {
-    const record = this._closedTabHistory.pop();
-    if (!record) return;
-    const { desc, index } = record;
-    if (!this.registry.has(desc.kind)) return;
-    const { kind, tabId, isPreview, state } = stateFromDescriptor(desc);
-    const entry = new TabEntryImpl(kind, tabId, isPreview, state);
-    const def = this.registry.get(kind);
-    const resource = def.initialize(entry as never, this._buildHandle(entry), this._ctx);
-    this.entries.set(entry.tabId, entry);
-    this._resources.set(entry.tabId, resource);
-    const insertAt = Math.min(index, this.tabOrder.length);
-    this.tabOrder.splice(insertAt, 0, entry.tabId);
-    this.activeTabId = entry.tabId;
+    for (let record = this._closedTabHistory.pop(); record; record = this._closedTabHistory.pop()) {
+      const { desc, index } = record;
+      if (!this.registry.has(desc.kind)) continue;
+      const { kind, tabId, isPreview, state } = stateFromDescriptor(desc);
+      const def = this.registry.get(kind);
+      if (
+        (def.mount ?? 'multi') === 'single' &&
+        this._isSingleMountOpen(kind, def.resourceKey(state as never))
+      ) {
+        continue;
+      }
+      const entry = new TabEntryImpl(kind, tabId, isPreview, state);
+      const resource = def.initialize(entry as never, this._buildHandle(entry), this._ctx);
+      this.entries.set(entry.tabId, entry);
+      this._resources.set(entry.tabId, resource);
+      const insertAt = Math.min(index, this.tabOrder.length);
+      this.tabOrder.splice(insertAt, 0, entry.tabId);
+      this.activeTabId = entry.tabId;
+      return;
+    }
   }
 
   private _attachEntryAndInitialize(entry: TabEntryImpl, opts?: { activate?: boolean }): void {
@@ -676,7 +699,7 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
     if (opts?.activate) this.activeTabId = entry.tabId;
   }
 
-  private _removeTab(id: string, options?: { userInitiated?: boolean }): void {
+  private _removeTab(id: string, options?: { userInitiated?: boolean; keptTabId?: string }): void {
     const entry = this.entries.get(id);
     if (!entry) return;
     const resource = this._resources.get(id);
@@ -692,7 +715,9 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
     this.entries.delete(id);
     this._resources.delete(id);
     removeTabId(this, id);
-    if (options?.userInitiated) resource?.onClose?.();
+    if (options?.userInitiated) {
+      resource?.onClose?.(options.keptTabId ? { keptTabId: options.keptTabId } : undefined);
+    }
   }
 
   /** Call provider.dispose() for an entry if its resource exists. Does NOT remove from maps. */
@@ -714,26 +739,30 @@ export class PaneStore<R extends TabRegistry = TabRegistry>
         entry.isPreview = false;
       }),
       close: (opts?: { force?: boolean }): Promise<boolean> => {
+        // A split or drag transfers the resource, not its handle. Resolve the owner
+        // again on removal: the tab can also move while an async veto is pending.
+        const remove = () => this._paneForTab(entry.tabId)?._removeTab(entry.tabId);
         if (opts?.force) {
-          runInAction(() => this._removeTab(entry.tabId));
+          runInAction(remove);
           return Promise.resolve(true);
         }
         // User-style close: run onBeforeClose veto.
-        const entryRef = this.entries.get(entry.tabId);
-        if (!entryRef) return Promise.resolve(false);
-        const resource = this._resources.get(entry.tabId);
-        if (resource && this.registry.has(entryRef.kind)) {
-          const def = this.registry.get(entryRef.kind);
+        const pane = this._paneForTab(entry.tabId);
+        const entryRef = pane?.entries.get(entry.tabId);
+        if (!pane || !entryRef) return Promise.resolve(false);
+        const resource = pane._resources.get(entry.tabId);
+        if (resource && pane.registry.has(entryRef.kind)) {
+          const def = pane.registry.get(entryRef.kind);
           if (def.onBeforeClose) {
             return Promise.resolve(
-              def.onBeforeClose(entryRef as never, resource as never, this._ctx)
+              def.onBeforeClose(entryRef as never, resource as never, pane._ctx)
             ).then((proceed) => {
-              if (proceed) runInAction(() => this._removeTab(entry.tabId));
+              if (proceed) runInAction(remove);
               return proceed;
             });
           }
         }
-        runInAction(() => this._removeTab(entry.tabId));
+        runInAction(remove);
         return Promise.resolve(true);
       },
       open: (

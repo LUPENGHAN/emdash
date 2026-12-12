@@ -4,6 +4,7 @@ import { hostRefFromConnectionId } from '@core/features/agents/api/browser/clien
 import { useAgents } from '@core/features/agents/api/browser/use-agents';
 import {
   DEFAULT_CRON_STATE,
+  neverRunsReason,
   toCron,
 } from '@core/features/automations/browser/CronPicker/cron-utils';
 import {
@@ -11,12 +12,12 @@ import {
   firstAvailableProjectId,
   getProjectSshConnectionId,
   getProjectStore,
-  projectData,
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import { useProjectGitContext } from '@core/features/tasks/api/browser/create-task-modal/use-project-git-context';
 import { useTaskName } from '@core/features/tasks/api/browser/create-task-modal/use-task-name';
 import {
   MISSING_BRANCH_REASON,
+  MISSING_PUSH_REMOTE_REASON,
   useWorkspaceConfig,
   type WorkspaceConfigInitial,
 } from '@core/features/tasks/api/browser/create-task-modal/use-workspace-config';
@@ -24,7 +25,7 @@ import { useInitialConversationState } from '@core/features/tasks/contributions/
 import { agentSupportsAcp, agentSupportsInitialPromptDelivery } from '@core/primitives/agents/api';
 import type { Automation, ConversationConfig } from '@core/primitives/automations/api';
 import type { StoredAutomationTaskConfig, TriggerConfig } from '@core/primitives/automations/api';
-import { getLocalTimeZone } from '@core/primitives/automations/api';
+import { assertValidCronTrigger, getLocalTimeZone } from '@core/primitives/automations/api';
 import type { BuiltinAutomationTemplate } from './automation-template';
 
 const DEFAULT_CRON = toCron(DEFAULT_CRON_STATE);
@@ -135,11 +136,20 @@ export function useAutomationFormState(
     initialConversation.setModel(seedModel);
   }
 
-  const { defaultBranch, isUnborn, hasRepository, currentBranch, repositoryWorkspaceId } =
-    useProjectGitContext(effectiveProjectId);
+  const {
+    defaultBranch,
+    isUnborn,
+    hasRepository,
+    currentBranch,
+    repositoryWorkspaceId,
+    loading: gitContextLoading,
+  } = useProjectGitContext(effectiveProjectId);
 
-  // Derive initial workspace config state from stored automation (for edit mode).
-  const wsInitial = useMemo(() => workspaceInitialFromConfig(seedConfig), [seedConfig]);
+  // Seed the workspace settings once, from the automation as it was opened (edit
+  // mode). The form owns them from then on: its own saves refresh the automation,
+  // and re-seeding from that would change defaults such as the branch mode
+  // without an edit, leaving the form different from what was saved.
+  const [wsInitial] = useState(() => workspaceInitialFromConfig(seedConfig));
 
   const taskName = useTaskName({
     generatedName: seedConfig?.taskConfig.name,
@@ -156,7 +166,14 @@ export function useAutomationFormState(
     pr: null, // automations don't link PRs
     taskName: taskName.effectiveTaskName || name,
     linkedIssue: null,
-    createBranchAndWorktreeDefault: wsInitial.mode === 'new-worktree',
+    branchNameUnused: true,
+    // A worktree for the branch the automation already checks out (one of its own
+    // runs made it, say) must not stop the automation's other settings from saving.
+    storedCheckoutBranch:
+      seed?.projectId === effectiveProjectId &&
+      seedConfig?.workspaceConfig.git.kind === 'use-branch'
+        ? seedConfig.workspaceConfig.git.branchName
+        : undefined,
     resetKey: effectiveProjectId,
     initial: wsInitial,
   });
@@ -185,36 +202,61 @@ export function useAutomationFormState(
     }
   }, [setUseChatUi, shouldForceChatUi, useChatUi]);
 
+  const triggerConfig: TriggerConfig = { expr: cronExpr.trim(), tz: cronTz };
+  // Every save of the whole form carries the schedule, and the runtime refuses a
+  // schedule that never runs (an automation stored with one, say), so it holds the
+  // form like any other blocker, and says why. Finding the next run takes about
+  // 0.5 ms, and 3 ms for a schedule that never runs, so it is done once per
+  // schedule, not on every keystroke in the prompt or the name.
+  const { expr: triggerExpr, tz: triggerTz } = triggerConfig;
+  const scheduleError = useMemo(() => {
+    try {
+      assertValidCronTrigger({ expr: triggerExpr, tz: triggerTz });
+      return undefined;
+    } catch {
+      return neverRunsReason(triggerExpr);
+    }
+  }, [triggerExpr, triggerTz]);
+
   const canSave =
+    !scheduleError &&
     initialConversation.settingsReady &&
+    !initialConversation.providerLoading &&
     name.trim().length > 0 &&
     prompt.trim().length > 0 &&
     !!provider &&
     providerSupportsAutomationPrompt &&
+    // Until the effect above switches to the chat UI, the form holds a terminal
+    // conversation the provider cannot deliver the prompt to.
+    (!shouldForceChatUi || useChatUi) &&
+    // Whether the project is a repository, and the branch checked out in it, decide
+    // the workspace the form resolves to.
+    !gitContextLoading &&
     !!effectiveProjectId &&
     workspaceConfig.isValid;
-  // The base branch is the one required input the form fills in by itself, out
-  // of sight in Workspace Settings, so it is the blocker worth explaining.
-  const saveBlockedReason = workspaceConfig.missingBranch ? MISSING_BRANCH_REASON : undefined;
+  // What Workspace Settings decides is out of sight from the prompt, so every
+  // workspace blocker that outlasts loading is explained.
+  const { branchConflict } = workspaceConfig;
+  const conflictHolder = branchConflict?.taskName
+    ? `task ${branchConflict.taskName}`
+    : 'an existing workspace';
+  const workspaceBlockedReason = workspaceConfig.missingBranch
+    ? MISSING_BRANCH_REASON
+    : workspaceConfig.missingPushRemote
+      ? workspaceConfig.stalePushRemote
+        ? `Pinned push remote "${workspaceConfig.stalePushRemote}" no longer exists.`
+        : MISSING_PUSH_REMOTE_REASON
+      : workspaceConfig.isValid || gitContextLoading || workspaceConfig.workspaceOptionsLoading
+        ? undefined
+        : branchConflict
+          ? `${branchConflict.branchName} is already checked out in ${conflictHolder}. ` +
+            'Pick another branch or reuse that workspace in Workspace Settings.'
+          : workspaceConfig.mode === 'existing'
+            ? 'Select a workspace in Workspace Settings.'
+            : undefined;
+  const saveBlockedReason = scheduleError ?? workspaceBlockedReason;
 
-  function buildTaskConfig(targetProjectId: string): StoredAutomationTaskConfig | null {
-    const effectiveRepoWsId =
-      projectData(getProjectStore(targetProjectId))?.repositoryWorkspaceId ?? null;
-
-    // Re-resolve with the target project's repositoryWorkspaceId in case it differs.
-    // For most cases effectiveProjectId === targetProjectId so workspaceConfig.resolvedConfig is correct.
-    // We only need to patch if mode=existing/repo-root and the workspace ID is project-specific.
-    const wsConfig = workspaceConfig.resolvedConfig;
-
-    // Patch repository-instance workspace if target project differs.
-    const patchedConfig =
-      wsConfig.workspace.kind === 'repository-instance' && effectiveRepoWsId
-        ? {
-            ...wsConfig,
-            workspace: { kind: 'repository-instance' as const, workspaceId: effectiveRepoWsId },
-          }
-        : wsConfig;
-
+  function buildTaskConfig(): StoredAutomationTaskConfig | null {
     const result: StoredAutomationTaskConfig = {
       version: '1',
       taskConfig: {
@@ -223,7 +265,9 @@ export function useAutomationFormState(
         linkedIssue: seedConfig?.taskConfig.linkedIssue,
         initialStatus: seedConfig?.taskConfig.initialStatus,
       },
-      workspaceConfig: patchedConfig,
+      // The workspace the form shows, the worktree picked under "Reuse an existing
+      // workspace" included: runs resolve it by id and work in its directory.
+      workspaceConfig: workspaceConfig.resolvedConfig,
     };
 
     // Strip MobX Proxy wrappers (e.g. fromBranch coming from getGitRepositoryStore)
@@ -231,8 +275,6 @@ export function useAutomationFormState(
     // algorithm rejects Proxy objects with a DataCloneError.
     return JSON.parse(JSON.stringify(result)) as StoredAutomationTaskConfig;
   }
-
-  const triggerConfig: TriggerConfig = { expr: cronExpr.trim(), tz: cronTz };
 
   function buildConversationConfig(): ConversationConfig | null {
     if (!provider || !initialConversation.settingsReady) return null;

@@ -59,6 +59,8 @@ type RenderMentionIcon = NonNullable<Parameters<typeof ChatComposer>[0]['renderM
 export type InitialConversationState = {
   provider: AgentProviderId | null;
   setProvider: (provider: AgentProviderId | null) => void;
+  /** The provider may still change once the host's installed agents are known. */
+  providerLoading: boolean;
   projectId?: string;
   prompt: string;
   setPrompt: Dispatch<SetStateAction<string>>;
@@ -103,7 +105,10 @@ export function useInitialConversationState(
 ): InitialConversationState {
   const { resetPromptOnProjectChange = true, initialPrompt } = options;
   const connectionId = projectId ? getProjectSshConnectionId(projectId) : undefined;
-  const { providerId, setProviderOverride } = useEffectiveProvider(connectionId, initialProvider);
+  const { providerId, setProviderOverride, availabilityLoading } = useEffectiveProvider(
+    connectionId,
+    initialProvider
+  );
   const { data: agents } = useAgents(hostRefFromConnectionId(connectionId));
   const [prompt, setPrompt] = useState(initialPrompt ?? '');
   const [issueContext, setIssueContext] = useState<string | null>(null);
@@ -155,6 +160,7 @@ export function useInitialConversationState(
   return {
     provider: providerId,
     setProvider: setProviderOverride,
+    providerLoading: availabilityLoading,
     projectId,
     prompt,
     setPrompt,

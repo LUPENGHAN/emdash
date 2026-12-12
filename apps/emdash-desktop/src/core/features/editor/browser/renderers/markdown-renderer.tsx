@@ -6,11 +6,10 @@ import {
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveWorkspaceResourcePath } from '@core/features/editor/api/browser/renderers/workspace-resource-path';
+import { createWorkspaceResourceReader } from '@core/features/editor/api/browser/renderers/workspace-resource-read';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
-import { readImageFile } from '@core/features/files/api/browser/file-content';
 import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
 import { useWorkspace } from '@core/features/workbench/api/browser/task-composition-context';
-import { hostFileRefFromNativePath } from '@core/primitives/desktop-runtime/api';
 import { useMarkdownLinkOpener } from '@core/primitives/external-links/browser';
 import { usePaneContext } from '@core/primitives/workbench-shell/browser/tabs/pane-context';
 import { locateMarkdownAnchor } from '../task-editor/markdown-annotation-anchor';
@@ -87,6 +86,10 @@ export function MarkdownDocumentPreview({
   const workspacePath = workspace.path;
   const { pane, paneId } = usePaneContext();
 
+  const reader = useMemo(
+    () => createWorkspaceResourceReader(workspacePath, workspace.sshConnectionId),
+    [workspacePath, workspace.sshConnectionId]
+  );
   const resolveImage = useCallback(
     async (src: string): Promise<string | null> => {
       const imagePath = resolveWorkspaceResourcePath({
@@ -94,13 +97,9 @@ export function MarkdownDocumentPreview({
         containingFilePath,
         resourcePath: src,
       });
-      if (!imagePath) return null;
-      const result = await readImageFile(
-        hostFileRefFromNativePath(imagePath, workspace.sshConnectionId)
-      );
-      return result.success && !result.data.truncated ? result.data.dataUrl : null;
+      return imagePath ? reader.readImage(imagePath) : null;
     },
-    [workspace.sshConnectionId, workspacePath, containingFilePath]
+    [reader, workspacePath, containingFilePath]
   );
 
   const openWorkspaceLink = useCallback(

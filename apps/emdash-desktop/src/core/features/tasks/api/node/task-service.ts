@@ -6,6 +6,7 @@ import {
 } from '@emdash/core/primitives/path/api';
 import type { HostRuntimesClient, RuntimeBroker } from '@emdash/core/services/runtime-broker/api';
 import { err, ok, type Result } from '@emdash/shared';
+import { KeyedMutex } from '@emdash/shared/concurrency';
 import { log } from '@emdash/shared/logger';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { ConversationProvider } from '@core/features/conversations/api/node/types';
@@ -63,6 +64,7 @@ import {
   type DeleteTaskInput,
   type TaskDeletionDependencies,
   type TaskDeletionResult,
+  WORKTREE_NOT_REMOVED,
 } from '../../node/operations/deleteTask';
 import { getDeletePreflight } from '../../node/operations/getDeletePreflight';
 import { getTasks } from '../../node/operations/getTasks';
@@ -90,6 +92,7 @@ export type TaskLifecycleHooks = {
 };
 
 export class TaskService implements Hookable<TaskLifecycleHooks> {
+  private readonly taskCreations = new KeyedMutex();
   private readonly _hooks = new HookCore<TaskLifecycleHooks>((name, e) =>
     log.error(`TaskService: ${String(name)} hook error`, { error: e })
   );
@@ -116,31 +119,50 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
   }
 
   async createTask(params: CreateTaskParams): Promise<Result<CreateTaskSuccess, CreateTaskError>> {
-    const initial = params.taskConfig.initialConversation;
-    if (initial && initial.effort === undefined && this.dependencies.getDefaultEffort) {
-      params = {
-        ...params,
-        taskConfig: {
-          ...params.taskConfig,
-          initialConversation: {
-            ...initial,
-            effort: (await this.dependencies.getDefaultEffort(initial.provider)) ?? null,
+    return this.taskCreations.runExclusive(params.id, async () => {
+      // A retry may follow a lost response. Check before touching the Host or
+      // starting workspace work again, and serialize concurrent attempts with the same ID.
+      const existing = this.dependencies.db
+        .select()
+        .from(tasks)
+        .where(eq(tasks.id, params.id))
+        .get();
+      if (existing) {
+        if (
+          existing.projectId !== params.projectId ||
+          existing.deletedAt ||
+          existing.type !== 'task'
+        ) {
+          return err({ type: 'provision-failed', message: 'This task ID is already in use.' });
+        }
+        return ok({ task: mapTaskRowToTask(existing) });
+      }
+      const initial = params.taskConfig.initialConversation;
+      if (initial && initial.effort === undefined && this.dependencies.getDefaultEffort) {
+        params = {
+          ...params,
+          taskConfig: {
+            ...params.taskConfig,
+            initialConversation: {
+              ...initial,
+              effort: (await this.dependencies.getDefaultEffort(initial.provider)) ?? null,
+            },
           },
-        },
-      };
-    }
-    const result = await createTask(
-      this.dependencies.db,
-      this.dependencies.projects,
-      this.dependencies.workspacePlacement,
-      this.dependencies.runtimes,
-      this.dependencies.creations,
-      params
-    );
-    if (result.success) {
-      this.notifyTaskCreated(result.data.task, params);
-    }
-    return result;
+        };
+      }
+      const result = await createTask(
+        this.dependencies.db,
+        this.dependencies.projects,
+        this.dependencies.workspacePlacement,
+        this.dependencies.runtimes,
+        this.dependencies.creations,
+        params
+      );
+      if (result.success) {
+        this.notifyTaskCreated(result.data.task, params);
+      }
+      return result;
+    });
   }
 
   /** Fires the task:created hook. Call this after committing a task insert
@@ -550,21 +572,35 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
       .where(eq(tasks.id, input.taskId))
       .limit(1);
     const result = await deleteTask(this.dependencies.deletion, input);
-    if (result.success && row) this.notifyTaskDeleted(input.taskId, row.projectId);
+    const deleted = result.success || result.error.type === WORKTREE_NOT_REMOVED;
+    if (deleted && row) this.notifyTaskDeleted(input.taskId, row.projectId);
     return result;
   }
 
   async deleteTask(projectId: string, taskId: string, options?: DeleteTaskOptions): Promise<void> {
+    const { worktreeError } = await this.deleteTaskReportingWorktree(projectId, taskId, options);
+    if (worktreeError !== null) throw new Error(worktreeError);
+  }
+
+  /** Deletes one task; returns why its worktree stayed on the host when only that failed. */
+  private async deleteTaskReportingWorktree(
+    projectId: string,
+    taskId: string,
+    options?: DeleteTaskOptions
+  ): Promise<{ worktreeError: string | null; worktreeRemoved: boolean }> {
     const result = await deleteTask(this.dependencies.deletion, {
       taskId,
       deleteWorktree: options?.deleteWorktree,
       deleteBranch: options?.deleteBranch,
       deleteConversations: options?.deleteConversations,
     });
-    if (!result.success && result.error.type !== 'task-not-found') {
+    const worktreeError =
+      !result.success && result.error.type === WORKTREE_NOT_REMOVED ? result.error.message : null;
+    if (!result.success && result.error.type !== 'task-not-found' && worktreeError === null) {
       throw new Error(result.error.message);
     }
     this.notifyTaskDeleted(taskId, projectId);
+    return { worktreeError, worktreeRemoved: result.success && result.data.worktreeRemoved };
   }
 
   async deleteCoordinationTask(
@@ -593,16 +629,25 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
     projectId: string,
     taskIds: string[],
     options?: DeleteTaskOptions
-  ): Promise<void> {
+  ): Promise<{ worktreeErrors: string[]; removedWorktreeTaskIds: string[] }> {
     // Notify per deletion: one failure must not suppress taskDeleted for the
     // already-removed tasks, or the renderer rollback would resurrect them.
     const results = await Promise.allSettled(
-      taskIds.map((id) => this.deleteTask(projectId, id, options))
+      taskIds.map((id) => this.deleteTaskReportingWorktree(projectId, id, options))
     );
     const failure = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     );
     if (failure) throw failure.reason;
+    const outcomes = results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : []
+    );
+    return {
+      worktreeErrors: outcomes.flatMap((o) => (o.worktreeError !== null ? [o.worktreeError] : [])),
+      removedWorktreeTaskIds: outcomes.flatMap((o, index) =>
+        o.worktreeRemoved ? [taskIds[index]!] : []
+      ),
+    };
   }
 
   async archiveTask(

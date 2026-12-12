@@ -1,10 +1,13 @@
-import { ok } from '@emdash/shared';
+import { err, ok } from '@emdash/shared';
+import { deferred } from '@emdash/shared/testing';
+import { toast } from '@emdash/ui/react/primitives';
 import { LiveJobFailedError } from '@emdash/wire/live';
 import { cell } from '@emdash/wire/state';
 import { expose } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
 import { runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openFileStore } from '@core/features/editor/api/browser/open-file-store/open-file-store';
 import type {
   ProjectHostAccess,
   ProjectHostAccessState,
@@ -17,13 +20,20 @@ import {
   wireErrorToWorkspaceError,
 } from '@core/features/tasks/api/browser/stores/task-manager';
 import { createUnprovisionedTask } from '@core/features/tasks/api/browser/stores/task-store';
-import type { Task, TaskListData, TaskStatsData } from '@core/primitives/tasks/api';
+import type {
+  CreateTaskParams,
+  Task,
+  TaskListData,
+  TaskStatsData,
+} from '@core/primitives/tasks/api';
 
 const mocks = vi.hoisted(() => ({
   archiveMutation: vi.fn(),
+  createTask: vi.fn(),
   deleteBySubject: vi.fn(),
   deleteTasks: vi.fn(),
   getProjectManagerStore: vi.fn(),
+  getProjectStore: vi.fn(),
   getTasks: vi.fn(),
   invalidateSubject: vi.fn(),
   navigate: vi.fn(),
@@ -86,7 +96,9 @@ vi.mock('@core/primitives/navigation/browser/navigation-selectors', () => ({
 
 vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
   getProjectManagerStore: mocks.getProjectManagerStore,
+  getProjectStore: mocks.getProjectStore,
   getProjectSshConnectionId: vi.fn(),
+  projectData: (store: { data?: unknown } | undefined) => store?.data ?? null,
 }));
 
 vi.mock('@emdash/ui/react/primitives', () => ({
@@ -190,7 +202,7 @@ function createTaskWire() {
   );
   const taskStatsProvider = expose(tasksWireContract.taskStats, { stats: taskStatsState });
   return createTestWire(tasksWireContract, {
-    createTask: vi.fn(),
+    createTask: mocks.createTask,
     getDeletePreflight: vi.fn(),
     deleteTask: vi.fn(),
     deleteTasks: (input: { projectId: string; taskIds: string[]; options?: unknown }) =>
@@ -211,7 +223,7 @@ describe('TaskManagerStore lifecycle', () => {
     hostState = { kind: 'ready', hostGeneration: 1 };
     wire = createTaskWire();
     mocks.deleteBySubject.mockResolvedValue(undefined);
-    mocks.deleteTasks.mockResolvedValue(undefined);
+    mocks.deleteTasks.mockResolvedValue({ worktreeErrors: [], removedWorktreeTaskIds: [] });
     mocks.getTasks.mockResolvedValue([]);
     mocks.getProjectManagerStore.mockReturnValue({ projects: new Map() });
   });
@@ -219,6 +231,73 @@ describe('TaskManagerStore lifecycle', () => {
   afterEach(async () => {
     await wire?.dispose();
     wire = undefined;
+  });
+
+  const createParams: CreateTaskParams = {
+    id: 'task-1',
+    projectId: 'project-1',
+    taskConfig: { version: '1', name: 'Task 1' },
+    workspaceConfig: {
+      version: '2',
+      git: { kind: 'none' },
+      workspace: { kind: 'repository-instance', workspaceId: 'workspace-1' },
+    },
+  };
+
+  it('retries with the original inputs and ignores a second click while creation is pending', async () => {
+    const manager = makeTaskManager();
+    const params = structuredClone(createParams);
+    mocks.createTask.mockResolvedValueOnce(err({ type: 'provision-failed', message: 'Host busy' }));
+    await expect(manager.createTask(params)).rejects.toThrow('Host busy');
+    expect(manager.canRetryFailedCreate(params.id)).toBe(true);
+    expect(manager.tasks.get(params.id)?.phase).toBe('create-error');
+    params.taskConfig.name = 'Changed after submission';
+
+    const pending = deferred<void>();
+    mocks.createTask.mockImplementationOnce(async () => {
+      await pending.promise;
+      return ok({ task: makeTask() });
+    });
+    const provision = vi.spyOn(manager, 'provisionTask').mockResolvedValue({
+      kind: 'active',
+      disposition: 'activated',
+    });
+    const retry = manager.retryFailedCreate(params.id);
+    await manager.retryFailedCreate(params.id);
+    manager.dismissFailedCreate(params.id);
+    expect(manager.tasks.get(params.id)?.phase).toBe('creating');
+    pending.resolve();
+    await retry;
+
+    expect(mocks.createTask.mock.calls.map(([params]) => params)).toEqual([
+      createParams,
+      createParams,
+    ]);
+    expect(provision).toHaveBeenCalledExactlyOnceWith(params.id);
+    expect(manager.canRetryFailedCreate(params.id)).toBe(false);
+    manager.dispose();
+  });
+
+  it('dismisses the failed row and leaves its task view without deleting a server task', async () => {
+    const manager = makeTaskManager();
+    mocks.createTask.mockRejectedValueOnce(new Error('Request failed'));
+    await expect(manager.createTask(createParams)).rejects.toThrow('Request failed');
+    const row = manager.tasks.get(createParams.id);
+    expect(row).toBeDefined();
+    const dispose = vi.spyOn(row!, 'dispose');
+
+    manager.dismissFailedCreate(createParams.id);
+    await manager.retryFailedCreate(createParams.id);
+
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(manager.tasks.has(createParams.id)).toBe(false);
+    expect(mocks.createTask).toHaveBeenCalledOnce();
+    expect(mocks.deleteTasks).not.toHaveBeenCalled();
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(
+      projectViewDef({ projectId: 'project-1' })
+    );
+    expect(mocks.invalidateSubject).toHaveBeenCalledOnce();
+    manager.dispose();
   });
 
   it('archives without owning conversation, terminal, or workspace stores', async () => {
@@ -252,6 +331,53 @@ describe('TaskManagerStore lifecycle', () => {
       options: undefined,
     });
     expect(manager.tasks.has('task-1')).toBe(false);
+    manager.dispose();
+  });
+
+  it.each([
+    ['drops', ['task-1']],
+    ['keeps', []],
+  ])(
+    '%s unsaved buffers of a deleted task by whether its worktree was removed: %j',
+    async (_verb, removedWorktreeTaskIds) => {
+      const manager = makeTaskManager();
+      mocks.deleteTasks.mockResolvedValueOnce({ worktreeErrors: [], removedWorktreeTaskIds });
+      const discardUnder = vi.spyOn(openFileStore, 'discardUnder').mockImplementation(() => {});
+      const store = createUnprovisionedTask(makeTask());
+      store.transitionToProvisioned(makeTask(), '/tmp/workspace-1', 'workspace-1');
+      runInAction(() => {
+        manager.tasks.set('task-1', store);
+      });
+
+      await manager.deleteTasks(['task-1']);
+
+      if (removedWorktreeTaskIds.length === 0) {
+        expect(discardUnder).not.toHaveBeenCalled();
+      } else {
+        expect(discardUnder).toHaveBeenCalledOnce();
+        expect(discardUnder.mock.calls[0][0].path.segments).toEqual(['tmp', 'workspace-1']);
+      }
+      discardUnder.mockRestore();
+      manager.dispose();
+    }
+  );
+
+  it('shows a worktree the host kept and does not restore the deleted task', async () => {
+    const manager = makeTaskManager();
+    mocks.deleteTasks.mockResolvedValueOnce({
+      worktreeErrors: ['worktree stayed'],
+      removedWorktreeTaskIds: [],
+    });
+    runInAction(() => {
+      manager.tasks.set('task-1', createUnprovisionedTask(makeTask()));
+    });
+
+    await manager.deleteTasks(['task-1']);
+
+    expect(manager.tasks.has('task-1')).toBe(false);
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Worktree not removed', {
+      description: 'worktree stayed',
+    });
     manager.dispose();
   });
 

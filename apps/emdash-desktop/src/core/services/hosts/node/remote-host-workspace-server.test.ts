@@ -1,13 +1,67 @@
 import { PROTOCOL_VERSION, type WireInitializeResult } from '@emdash/core/workspace-server';
 import { createScope } from '@emdash/shared/concurrency';
 import { deferred } from '@emdash/shared/testing';
+import { defineContract } from '@emdash/wire/rpc';
 import { peek } from '@emdash/wire/state';
-import { describe, expect, it, vi } from 'vitest';
+import { createTestWire } from '@emdash/wire/testing';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { hostsContract } from '../api/contract';
 import { RemoteHostWorkspaceServer } from './remote-host-workspace-server';
 import { HostStateModel } from './state-model';
 import { WorkspaceServerProtocolError } from './workspace-server/connect/protocol';
 
 describe('RemoteHostWorkspaceServer', () => {
+  describe('renderer call deadlines', () => {
+    function setup() {
+      vi.useFakeTimers();
+      const fixture = createFixture();
+      const { installServer, startServer, restartServer, updateServer } = hostsContract;
+      const hosts = defineContract({ installServer, startServer, restartServer, updateServer });
+      const wire = createTestWire(defineContract({ hosts }), {
+        hosts: {
+          installServer: () => fixture.operations.install(),
+          startServer: () => fixture.operations.start(),
+          restartServer: () => fixture.operations.restart(),
+          updateServer: () => fixture.operations.update(),
+        },
+      });
+      onTestFinished(async () => {
+        await wire.dispose();
+        await fixture.dispose();
+        vi.useRealTimers();
+      });
+      fixture.wire.dialOnce.mockRejectedValue(new Error('socket not listening'));
+      return { client: wire.client.hosts, dial: fixture.wire.dialOnce };
+    }
+
+    it.each(['installServer', 'startServer', 'restartServer', 'updateServer'] as const)(
+      '%s resolves when the server answers after 40 seconds',
+      async (action) => {
+        const { client, dial } = setup();
+        const result = client[action]({ connectionId: 'ssh-1' }).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(40_000);
+        dial.mockResolvedValue(handshake());
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(await result).toBeUndefined();
+      }
+    );
+
+    it('surfaces the operation deadline once, with its last probe error', async () => {
+      const { client } = setup();
+      const failed = vi.fn();
+      const result = client.restartServer({ connectionId: 'ssh-1' }).catch(failed);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(failed).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          message: 'Operation timed out after 120000ms: socket not listening',
+        })
+      );
+    });
+  });
+
   it('exposes server state and clears an observed state when its owner is disposed', async () => {
     const fixture = createFixture();
     await fixture.operations.refresh();
@@ -23,6 +77,7 @@ describe('RemoteHostWorkspaceServer', () => {
     fixture.installer.install.mockImplementationOnce(async () => {
       entered.resolve();
       await release.promise;
+      return '1.2.3';
     });
     const install = fixture.operations.install();
     expect(fixture.operations.install()).toBe(install);
@@ -171,6 +226,22 @@ describe('RemoteHostWorkspaceServer', () => {
     await fixture.dispose();
   });
 
+  it.each([
+    ['install', true],
+    ['start', true],
+    ['restart', true],
+    ['update', true],
+    ['stop', false],
+    ['refresh', false],
+  ] as const)('%s resets the automatic-start bound: %s', async (action, resets) => {
+    const fixture = createFixture();
+
+    await fixture.operations[action]();
+
+    expect(fixture.provision.resetAutomaticStarts).toHaveBeenCalledTimes(resets ? 1 : 0);
+    await fixture.dispose();
+  });
+
   it.each(['refresh', 'install', 'start', 'stop', 'restart', 'update'] as const)(
     'rejects Windows before the explicit %s operation runs POSIX work',
     async (action) => {
@@ -209,7 +280,7 @@ function createFixture(options: { platform?: 'posix' | 'win32' } = {}) {
   const installer = {
     installedVersion: vi.fn(async () => '1.2.3' as string | undefined),
     availableVersion: vi.fn(async () => '1.2.4'),
-    install: vi.fn(async () => {}),
+    install: vi.fn(async () => '1.2.3'),
   };
   const daemon = {
     start: vi.fn(async () => {}),
@@ -221,6 +292,7 @@ function createFixture(options: { platform?: 'posix' | 'win32' } = {}) {
   };
   const provision = {
     drop: vi.fn(),
+    resetAutomaticStarts: vi.fn(),
   };
   const operations = new RemoteHostWorkspaceServer({
     connectionId: 'ssh-1',

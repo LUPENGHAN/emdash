@@ -44,6 +44,7 @@ export type ProjectOperationDependencies = CreateProjectDependencies & {
     'get' | 'configure' | 'synchronize' | 'cleanupVerification'
   >;
   projects: Pick<ProjectAttachmentManager, 'invalidate' | 'recover' | 'track'>;
+  pullRequestsRegistration?: { refreshOpenProject(projectId: string): Promise<void> };
   mintCloneCredentials: GitCredentialsService['mintCloneCredentials'];
 };
 

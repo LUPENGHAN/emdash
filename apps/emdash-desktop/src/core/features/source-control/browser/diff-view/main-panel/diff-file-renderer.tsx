@@ -120,7 +120,7 @@ const TextDiffRenderer = observer(function TextDiffRenderer({ tab }: DiffFileRen
 
   if (tab.viewMode !== 'diff' && tab.renderer.kind === 'text' && tab.renderer.previewKind) {
     return (
-      <DiffModifiedContent
+      <DiffContentPreview
         tab={tab}
         side={sides.modified}
         previewKind={tab.renderer.previewKind}
@@ -145,23 +145,24 @@ const TextDiffRenderer = observer(function TextDiffRenderer({ tab }: DiffFileRen
   );
 });
 
-interface DiffModifiedContentProps {
+interface DiffContentPreviewProps {
   tab: DiffTabResource;
   /** The diff's modified side — the content the preview renders. */
   side: DiffSideModel | null;
   previewKind: 'markdown' | 'html';
-  mode: Exclude<DiffViewMode, 'diff'>;
-  workspacePath: string;
+  mode?: Exclude<DiffViewMode, 'diff'>;
+  workspacePath?: string;
 }
 
-const DiffModifiedContent = observer(function DiffModifiedContent({
+export const DiffContentPreview = observer(function DiffContentPreview({
   tab,
   side,
   previewKind,
-  mode,
+  mode = 'preview',
   workspacePath,
-}: DiffModifiedContentProps) {
-  const containingFilePath = resolveWorkspacePath(workspacePath, tab.path);
+}: DiffContentPreviewProps) {
+  const workspace = useWorkspace();
+  const containingFilePath = resolveWorkspacePath(workspacePath ?? workspace.path, tab.path);
 
   // The handle appears asynchronously on the observable entry; buffer edits
   // only fire the handle's change event, so bump a version to re-render.
@@ -219,7 +220,7 @@ const DiffModifiedContent = observer(function DiffModifiedContent({
     <MarkdownDocumentPreview
       content={content}
       containingFilePath={containingFilePath}
-      documentKey={`diff:${tab.tabId}`}
+      documentKey={`diff:${tab.tabId ?? tab.path}`}
     />
   );
 });

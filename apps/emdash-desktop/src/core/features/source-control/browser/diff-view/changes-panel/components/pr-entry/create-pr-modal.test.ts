@@ -13,13 +13,16 @@ const mocks = vi.hoisted(() => ({
   provider: 'github',
   enabled: true,
   accountAvailable: true,
-  published: true,
   resolveAccount: vi.fn(),
   save: vi.fn(async () => ({ success: true })),
   prepare: vi.fn<(input: TaskPullRequestInput) => Promise<TaskPullRequestRecord>>(),
   run: vi.fn<() => Promise<TaskPullRequestRecord>>(),
   list: vi.fn<() => Promise<TaskPullRequestRecord[]>>(),
   complete: vi.fn(),
+  checkout: {
+    isPublished: true,
+    aheadCount: 0,
+  },
 }));
 
 vi.mock('@core/features/integrations/api/browser/use-project-account', () => ({
@@ -78,9 +81,7 @@ vi.mock('@core/features/source-control/api/browser/stores/source-control-selecto
   },
 }));
 vi.mock('@core/features/workspaces/api/browser/stores/workspace-registry', () => ({
-  workspaceRegistry: {
-    get: () => ({ get: () => ({ isPublished: mocks.published, aheadCount: 0 }) }),
-  },
+  workspaceRegistry: { get: () => ({ get: () => mocks.checkout }) },
 }));
 vi.mock('@core/manifests/browser/modal-api', () => ({
   useModalController: () => ({ complete: mocks.complete }),
@@ -135,8 +136,9 @@ describe('CreatePrModal provider routing', () => {
     mocks.provider = 'github';
     mocks.enabled = true;
     mocks.accountAvailable = true;
-    mocks.published = true;
     mocks.save.mockResolvedValue({ success: true });
+    mocks.checkout.isPublished = true;
+    mocks.checkout.aheadCount = 0;
     saved = undefined;
     mocks.prepare.mockImplementation(async (input) => {
       saved = {
@@ -267,7 +269,7 @@ describe('CreatePrModal provider routing', () => {
     expect(mocks.complete).toHaveBeenCalledOnce();
   });
   it('sends push-and-create through the same durable preparation and execution', async () => {
-    mocks.published = false;
+    mocks.checkout.isPublished = false;
     await render('github');
     await act(async () => button('Push & Create PR').click());
     expect(mocks.prepare).toHaveBeenCalledWith(
@@ -322,5 +324,32 @@ describe('CreatePrModal provider routing', () => {
     expect(container.textContent).toContain('before creating the MR');
     expect(button('Create MR').disabled).toBe(true);
     expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+
+  it('pushes a published branch that is ahead before creating the PR', async () => {
+    mocks.checkout.aheadCount = 2;
+    await render('github');
+    await act(async () => button('Push & Create PR').click());
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'task',
+        push: true,
+        pushRemote: 'origin',
+        sourceBranch: 'feature',
+        base: 'main',
+      }),
+      { timeoutMs: 0 }
+    );
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(mocks.complete).toHaveBeenCalledOnce();
+  });
+
+  it('shows the push error and keeps the dialog open when publishing fails', async () => {
+    mocks.checkout.isPublished = false;
+    mocks.run.mockRejectedValueOnce(new Error('Task PR push failed: no_remote'));
+    await render('github');
+    await act(async () => button('Push & Create PR').click());
+    expect(container.textContent).toContain('Task PR push failed: no_remote');
+    expect(mocks.complete).not.toHaveBeenCalled();
   });
 });

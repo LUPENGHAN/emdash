@@ -1,4 +1,4 @@
-import { autorun, reaction } from 'mobx';
+import { autorun } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import type * as monacoNS from 'monaco-editor';
 import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
@@ -113,7 +113,7 @@ export const EditorProvider = observer(function EditorProvider({
     editorScopeImplementation
   );
 
-  // Conflict dialog — shown when editorView.pendingConflictPath is set.
+  // Conflict dialog — shown for each path in editorView.pendingConflictPaths.
   const openConflictModal = useOpenModal('conflictDialog');
 
   // The directly-created Monaco editor for this pane.
@@ -321,42 +321,16 @@ export const EditorProvider = observer(function EditorProvider({
   );
 
   // ---------------------------------------------------------------------------
-  // Restore — re-apply crash-recovery buffer content for persisted open tabs.
+  // Conflict dialog — one prompt per task, shared by its panes.
   // ---------------------------------------------------------------------------
-  useEffect(() => {
-    if (!taskId) return;
-    void editorView.restoreBuffers();
+  useEffect(
+    () =>
+      editorView.attachConflictPrompt((filePath, isFileOpen) =>
+        openConflictModal({ filePath, isFileOpen })
+      ),
     // oxlint-disable-next-line react/exhaustive-deps
-  }, [taskId]);
-
-  // ---------------------------------------------------------------------------
-  // Conflict dialog — reaction on pendingConflictPath shows the modal.
-  // ---------------------------------------------------------------------------
-  useEffect(() => {
-    // Opening the modal writes observables; inside a tracking autorun that re-ran the
-    // autorun until MobX gave up, stacking ~100 copies of the dialog. The effect side
-    // of a reaction is untracked, and `shown` keeps one dialog per conflict.
-    let shown: string | null = null;
-    return reaction(
-      () => {
-        const filePath = editorView.pendingConflictPath;
-        return filePath && editorView.openFilePaths.includes(filePath) ? filePath : null;
-      },
-      (filePath) => {
-        if (!filePath || filePath === shown) return;
-        shown = filePath;
-        void (async () => {
-          const outcome = await openConflictModal({ filePath });
-          shown = null;
-          if (outcome.success) {
-            void editorView.resolveConflict(outcome.data);
-          }
-        })();
-      },
-      { fireImmediately: true }
-    );
-    // oxlint-disable-next-line react/exhaustive-deps
-  }, []);
+    []
+  );
 
   // ---------------------------------------------------------------------------
   // Focus restore — when this task becomes active and focusedRegion is 'main',

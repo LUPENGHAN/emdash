@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { PluginFs } from '@emdash/core/services/agent-plugins/api/plugins';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { describe, expect, it } from 'vitest';
+import { withDecodedHookScripts } from '../../testing/decode-hook-text';
 import {
   CODEX_CONFIG_PATH,
   CODEX_LEGACY_HOOKS_PATH,
@@ -78,14 +79,18 @@ describe('buildCodexHookConfig', () => {
     expect(config).toContain('model = "gpt-5"');
     expect(config).toContain('echo user-stop');
     expect(config).toContain('echo user-prompt');
-    expect(config).toContain('notification_type');
-    expect(config).toContain('session-start');
+    // Windows hook commands carry their script as base64, so decode before looking for payloads.
+    const decoded = withDecodedHookScripts(config ?? '');
+    expect(decoded).toContain('notification_type');
+    expect(decoded).toContain('session-start');
     const parsed = parseToml(config ?? '') as {
       hooks: { UserPromptSubmit: Array<{ hooks: Array<{ command: string }> }> };
     };
     expect(parsed.hooks.UserPromptSubmit).toHaveLength(2);
     expect(parsed.hooks.UserPromptSubmit[0]?.hooks[0]?.command).toBe('echo user-prompt');
-    expect(parsed.hooks.UserPromptSubmit[1]?.hooks[0]?.command).toContain('X-Emdash-Event-Type');
+    expect(
+      withDecodedHookScripts(parsed.hooks.UserPromptSubmit[1]?.hooks[0]?.command ?? '')
+    ).toContain('X-Emdash-Event-Type');
   });
 
   it('declares a start hook and maps the event to working status', () => {

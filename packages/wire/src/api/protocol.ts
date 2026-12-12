@@ -12,6 +12,8 @@ export type WireErrorCode =
   | 'CONTRACT_MISMATCH'
   | 'ALREADY_EXISTS'
   | 'TIMEOUT'
+  /** One message too large for a frame; only that call fails. Old peers pass it on as opaque. */
+  | 'TOO_LARGE'
   | 'HANDLER_ERROR';
 
 export type WireCallMessage = {
@@ -40,6 +42,8 @@ export type WireAttachMessage = {
 export type WireDetachMessage = {
   kind: 'detach';
   topic: string;
+  /** Old clients omit this and retain topic-only detach semantics. */
+  attachId?: string;
 };
 
 export type WireCancelMessage = {
@@ -67,17 +71,21 @@ export type WireResultMessage =
 export type WireUpdateMessage = {
   kind: 'update';
   topic: string;
+  /** Old peers omit this and retain topic-only matching. */
+  attachId?: string;
   update: LiveUpdate;
 };
 
 export type WireTopicGapMessage = {
   kind: 'topic-gap';
   topic: string;
+  attachId?: string;
 };
 
 export type WireTopicErrorMessage = {
   kind: 'topic-error';
   topic: string;
+  attachId?: string;
   error: SerializedWireError;
   retrying: boolean;
 };
@@ -135,10 +143,23 @@ export type WireMessage =
   | WireBlobErrorMessage
   | WireBlobCloseMessage;
 
+/** A transport that may switch physical channels: it never reports byte-level activity. */
+export type ChannelSwitchingTransport = Omit<WireTransport, 'onActivity'> & { onActivity?: never };
+
 export type WireTransport = {
   post(message: WireMessage): void;
   onMessage(cb: (message: WireMessage) => void): Unsubscribe;
   onDisconnect(cb: () => void): Unsubscribe;
+  /**
+   * Fires whenever inbound bytes arrive, before they complete a message. A large frame on a slow
+   * link can take many seconds to finish; byte arrival is still proof the peer is alive.
+   *
+   * A capability of one physical byte stream only (`streamTransport`). Wrappers that can switch
+   * between physical channels (`replaceableTransport`, `reconnectingTransport`) deliberately do
+   * not expose it (their types declare it `never`): activity above such a wrapper cannot say which
+   * channel or generation it came from. Observe each physical channel directly, before wrapping.
+   */
+  onActivity?(cb: () => void): Unsubscribe;
   /**
    * Fires whenever the transport establishes connectivity, including the first
    * time. Presence of this hook marks the transport as reconnect-capable and
@@ -153,7 +174,23 @@ export type WireTransport = {
    * future calls with a `WireError('DISCONNECTED')` wrapping it.
    */
   onTerminalFailure?(cb: (error: unknown) => void): Unsubscribe;
+  /**
+   * Outbound backpressure, for transports that write to a byte stream (`streamTransport`). With
+   * it, `serve()` queues output per topic when the stream is full instead of letting the stream
+   * buffer it without limit (see `outbound-scheduler.ts`). Transports without it are posted to
+   * directly, as before.
+   */
+  outbound?: WireOutbound;
   close?(): void;
+};
+
+export type WireOutbound = {
+  /** Encodes a message into one frame, exactly as `post` would. Throws where `post` would. */
+  encode(message: WireMessage): Uint8Array;
+  /** Writes an encoded frame. False once the stream wants no more until `onDrain` fires. */
+  write(frame: Uint8Array): boolean;
+  /** Fires when a stream that returned false from `write` can take more. */
+  onDrain(cb: () => void): Unsubscribe;
 };
 
 export class WireError extends Error {
@@ -178,19 +215,36 @@ export type SerializedWireError = {
   delivery?: 'not-sent';
 };
 
+/**
+ * Error text sent on the wire is capped (in UTF-16 units; at most 6 bytes each once escaped), far
+ * below the frame limit: an error must never be the message that is too large to send.
+ */
+const MAX_WIRE_ERROR_TEXT = 8 * 1024;
+
+export function capWireErrorText(text: string): string {
+  if (text.length <= MAX_WIRE_ERROR_TEXT) return text;
+  return `${text.slice(0, MAX_WIRE_ERROR_TEXT)}… [${text.length - MAX_WIRE_ERROR_TEXT} more characters]`;
+}
+
+export function capSerializedError(error: SerializedError): SerializedError {
+  return {
+    name: capWireErrorText(error.name),
+    message: capWireErrorText(error.message),
+    ...(error.stack === undefined ? {} : { stack: capWireErrorText(error.stack) }),
+  };
+}
+
 export function serializeWireError(error: unknown): SerializedWireError {
   if (error instanceof WireError) {
     return {
       code: error.code,
-      message: error.message,
+      message: capWireErrorText(error.message),
       cause: serializeCause(error.cause),
       ...(error.delivery ? { delivery: error.delivery } : {}),
     };
   }
-  if (error instanceof Error) {
-    return { code: 'HANDLER_ERROR', message: error.message, cause: toSerializedError(error) };
-  }
-  return { code: 'HANDLER_ERROR', message: String(error), cause: toSerializedError(error) };
+  const message = capWireErrorText(error instanceof Error ? error.message : String(error));
+  return { code: 'HANDLER_ERROR', message, cause: capSerializedError(toSerializedError(error)) };
 }
 
 export function isWireError(error: unknown, code?: WireErrorCode): error is WireError {
@@ -207,7 +261,10 @@ export function isWireMessage(value: unknown): value is WireMessage {
     case 'attach':
       return typeof message.id === 'string' && typeof message.topic === 'string';
     case 'detach':
-      return typeof message.topic === 'string';
+      return (
+        typeof message.topic === 'string' &&
+        (message.attachId === undefined || typeof message.attachId === 'string')
+      );
     case 'cancel':
       return typeof message.id === 'string';
     case 'result':
@@ -219,14 +276,22 @@ export function isWireMessage(value: unknown): value is WireMessage {
         typeof message.message === 'string'
       );
     case 'update':
-      return typeof message.topic === 'string' && typeof message.update === 'object';
+      return (
+        typeof message.topic === 'string' &&
+        typeof message.update === 'object' &&
+        (message.attachId === undefined || typeof message.attachId === 'string')
+      );
     case 'topic-gap':
-      return typeof message.topic === 'string';
+      return (
+        typeof message.topic === 'string' &&
+        (message.attachId === undefined || typeof message.attachId === 'string')
+      );
     case 'topic-error':
       return (
         typeof message.topic === 'string' &&
         typeof message.error === 'object' &&
-        typeof message.retrying === 'boolean'
+        typeof message.retrying === 'boolean' &&
+        (message.attachId === undefined || typeof message.attachId === 'string')
       );
     case 'blob-pull':
       return typeof message.channel === 'string' && typeof message.credit === 'number';
@@ -248,8 +313,7 @@ export function isWireMessage(value: unknown): value is WireMessage {
 
 function serializeCause(cause: unknown): SerializedError | undefined {
   if (cause === undefined) return undefined;
-  if (isSerializedError(cause)) return cause;
-  return toSerializedError(cause);
+  return capSerializedError(isSerializedError(cause) ? cause : toSerializedError(cause));
 }
 
 function isSerializedError(value: unknown): value is SerializedError {

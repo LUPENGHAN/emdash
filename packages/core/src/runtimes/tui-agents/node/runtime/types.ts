@@ -32,6 +32,8 @@ export interface TuiAgentsRuntimeDeps {
   spillPrompt?: (prompt: string) => Promise<PromptSpillResult>;
   /** Whether a session can be resumed; defaults to checking the agent's session files. */
   hasSavedSession?: (providerId: string, sessionId: string) => Promise<boolean>;
+  /** How Windows launch planning checks for a program on PATH; tests replace it. */
+  fileExists?: (path: string) => boolean;
   logger: Logger;
 }
 

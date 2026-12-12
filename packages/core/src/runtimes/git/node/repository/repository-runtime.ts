@@ -45,6 +45,8 @@ export class GitRepositoryRuntime {
       {
         mutations: {
           addRemote: (context) => this.run(context.key, (resource) => resource.addRemote(context)),
+          removeRemote: (context) =>
+            this.run(context.key, (resource) => resource.removeRemote(context)),
         },
       }
     );
@@ -70,6 +72,10 @@ export class GitRepositoryRuntime {
     }));
   }
 
+  deletePrRef(input: RepositorySelector & { prNumber: number }) {
+    return this.run(input, (repository) => repository.deletePrRef(input.prNumber));
+  }
+
   fetch(input: FetchJobInput, context: LiveJobContext<GitTransferProgress>) {
     return this.run(input, (repository) =>
       repository.fetch(
@@ -82,6 +88,7 @@ export class GitRepositoryRuntime {
         {
           refspec: input.refspec,
           force: input.force,
+          noTags: input.noTags,
         }
       )
     );

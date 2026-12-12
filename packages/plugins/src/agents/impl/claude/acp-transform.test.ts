@@ -1,8 +1,8 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { NormalizedEvent } from '@emdash/core/runtimes/acp/api';
-import { AcpTranscriptParser } from '@emdash/core/runtimes/acp/api';
+import { AcpTranscriptParser, decodeSessionUpdate } from '@emdash/core/runtimes/acp/api';
 import { describe, expect, it } from 'vitest';
-import { enrichClaudeUpdate, parseTaskNotification } from './acp-transform';
+import { enrichClaudeUpdate } from './acp-transform';
 
 // ── fixtures ──────────────────────────────────────────────────────────────────
 
@@ -288,32 +288,6 @@ describe('enrichClaudeUpdate', () => {
     });
   });
 
-  it('reclassifies task-notification user chunks as subagent updates', () => {
-    const update: NormalizedEvent = {
-      kind: 'message',
-      role: 'user',
-      messageId: 'u1',
-      text: [
-        '<task-notification>',
-        '<task-id>agent-1</task-id>',
-        '<tool-use-id>toolu_123</tool-use-id>',
-        '<output-file>/tmp/agent-1.output</output-file>',
-        '<status>completed</status>',
-        '<summary>Agent "Find event parsing" finished</summary>',
-        '</task-notification>',
-      ].join('\n'),
-    };
-
-    expect(enrichClaudeUpdate(update, makeRaw())).toEqual({
-      kind: 'subagent_update',
-      agentId: 'agent-1',
-      toolCallId: 'toolu_123',
-      status: 'completed',
-      summary: 'Agent "Find event parsing" finished',
-      outputFile: '/tmp/agent-1.output',
-    });
-  });
-
   it('ignores local command pseudo-user chunks', () => {
     const update: NormalizedEvent = {
       kind: 'message',
@@ -323,30 +297,67 @@ describe('enrichClaudeUpdate', () => {
     };
 
     expect(enrichClaudeUpdate(update, makeRaw())).toEqual({ kind: 'ignored' });
+
+    const withMessage: NormalizedEvent = {
+      kind: 'message',
+      role: 'user',
+      messageId: 'u2',
+      text: '<command-message>model</command-message><command-name>/model</command-name>',
+    };
+
+    expect(enrichClaudeUpdate(withMessage, makeRaw())).toEqual({ kind: 'ignored' });
+  });
+
+  it('preserves literal user text that mentions command or task-notification tags', () => {
+    const update: NormalizedEvent = {
+      kind: 'message',
+      role: 'user',
+      messageId: 'u3',
+      text: '<task-notification>\nThis is how <command-name> appears in a log.',
+    };
+
+    expect(enrichClaudeUpdate(update, makeRaw())).toEqual(update);
   });
 });
 
-describe('parseTaskNotification', () => {
-  it('extracts the stable notification fields without parsing the result body', () => {
+describe('Claude MCP server status notices', () => {
+  const notice = (text: string, claudeCode: Record<string, unknown>): SessionUpdate =>
+    ({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `\n\n> ${text}\n\n` },
+      _meta: { claudeCode },
+    }) as SessionUpdate;
+  const enrich = (raw: SessionUpdate) => enrichClaudeUpdate(decodeSessionUpdate(raw), raw);
+
+  it('reports a server that needs authentication as an MCP startup failure', () => {
     expect(
-      parseTaskNotification(
-        [
-          '<task-notification>',
-          '<task-id>agent-1</task-id>',
-          '<tool-use-id>toolu_123</tool-use-id>',
-          '<output-file>/tmp/agent-1.output</output-file>',
-          '<status>completed</status>',
-          '<summary>Background command "Search & report" completed</summary>',
-          '<result>May contain <xml-like> text and markdown.</result>',
-          '</task-notification>',
-        ].join('\n')
+      enrich(
+        notice(
+          '**MCP server "linear" needs authentication:** Its tools are unavailable until the server is authenticated.',
+          { kind: 'mcpServerStatus', server: 'linear', status: 'needs-auth' }
+        )
       )
     ).toEqual({
-      taskId: 'agent-1',
-      toolUseId: 'toolu_123',
-      outputFile: '/tmp/agent-1.output',
-      status: 'completed',
-      summary: 'Background command "Search & report" completed',
+      kind: 'mcp_startup_failure',
+      server: 'linear',
+      error: 'Its tools are unavailable until the server is authenticated.',
     });
+  });
+
+  it('names every server of a shared failure', () => {
+    expect(
+      enrich(
+        notice('**2 MCP servers failed to start:** The tools of "a" and "b" are unavailable.', {
+          kind: 'mcpServerStatus',
+          servers: ['a', 'b'],
+          status: 'failed',
+        })
+      )
+    ).toMatchObject({ kind: 'mcp_startup_failure', server: 'a, b' });
+  });
+
+  it('leaves ordinary replies and untagged quotes alone', () => {
+    const reply = notice('**Note:** just a quote', { toolName: 'Read' });
+    expect(enrich(reply)).toMatchObject({ kind: 'message', role: 'assistant' });
   });
 });

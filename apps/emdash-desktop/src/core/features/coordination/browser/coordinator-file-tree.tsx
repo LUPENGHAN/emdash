@@ -202,12 +202,7 @@ export const CoordinatorFileTree = observer(function CoordinatorFileTree() {
       );
       stores.set(projectId, store);
       void store.start();
-      const checkout = new GitCheckoutStore(
-        projectId,
-        workspaceId,
-        path,
-        project.type === 'ssh' ? project.connectionId : undefined
-      );
+      const checkout = new GitCheckoutStore(projectId, workspaceId, path);
       checkouts.set(projectId, checkout);
       checkout.start();
     }

@@ -1,11 +1,10 @@
 import { emdashConfigSchema } from '@emdash/core/primitives/emdash-config/api';
-import { hostRefEquals } from '@emdash/core/primitives/host/api';
+import type { HostRef } from '@emdash/core/primitives/host/api';
 import { hostFileRef } from '@emdash/core/primitives/path/api';
 import type { AutomationDeployment } from '@emdash/core/runtimes/automations/api';
 import { err, ok, type Result } from '@emdash/shared';
 import { eq } from 'drizzle-orm';
 import { storedGitSettingsFromRow } from '@core/features/projects/api/node/settings/effective-settings';
-import type { WorkspaceIdentity } from '@core/features/workspaces/api/node/workspace-identity-service';
 import type { Automation, AutomationDefinitionError } from '@core/primitives/automations/api';
 import { getLocalTimeZone } from '@core/primitives/automations/api';
 import { hostPathFromNative } from '@core/primitives/desktop-runtime/api';
@@ -18,6 +17,7 @@ type DeploymentProjectSettings = {
   baseRemote: string | null;
   preservePatterns: string[];
   pushRemote: string | null;
+  stalePushRemote: string | null;
 };
 
 export async function buildAutomationDeployment(
@@ -26,7 +26,11 @@ export async function buildAutomationDeployment(
     getProjectById(projectId: string): Promise<Project | undefined>;
     /** Repository facts for the blessed resolver; null degrades to inference-less resolution. */
     getRepoFacts(project: Project): Promise<RepoFacts | null>;
-    resolveWorkspace(workspaceId: string): Promise<WorkspaceIdentity | null>;
+    /** The project's workspace with that id: see resolveProjectWorkspaceTarget. */
+    resolveProjectWorkspace(
+      project: { id: string; repositoryWorkspaceId: string | null; host: HostRef },
+      workspaceId: string
+    ): Promise<Result<{ path: string | null }, { message: string }>>;
     resolveWorktreePool(project: Project): Promise<Result<string, { message: string }>>;
   },
   automation: Automation
@@ -82,6 +86,14 @@ async function buildAutomationDeploymentOnce(
 
   let workspace: AutomationDeployment['workspace'];
   if (taskWorkspace.workspace.kind === 'new-worktree') {
+    if (taskWorkspace.git.kind === 'create-branch' && taskWorkspace.git.pushBranch) {
+      if (settings.stalePushRemote) {
+        return err({
+          type: 'workspace-not-supported',
+          message: `Pinned push remote "${settings.stalePushRemote}" no longer exists.`,
+        });
+      }
+    }
     // Effective values through the blessed resolver (spec: github-git-settings
     // §2); a repository without remotes cannot run worktree automations.
     const baseRemote = settings.baseRemote;
@@ -122,29 +134,27 @@ async function buildAutomationDeploymentOnce(
       });
     }
   } else if (taskWorkspace.workspace.kind === 'repository-instance') {
+    // A workspace belongs to the project the way a reused task workspace does: the
+    // repository, a worktree of it (one a deleted task left, or one adopted from
+    // outside Emdash), or a workspace a live task of the project owns.
     const workspaceId = taskWorkspace.workspace.workspaceId;
-    const resolved =
-      (await dependencies.resolveWorkspace(workspaceId)) ??
-      (workspaceId === project.repositoryWorkspaceId
-        ? { workspaceId, host: projectHost, path: project.path, projectId: project.id }
-        : null);
-    if (!resolved) {
+    const target = await dependencies.resolveProjectWorkspace(
+      { id: project.id, repositoryWorkspaceId: project.repositoryWorkspaceId, host: projectHost },
+      workspaceId
+    );
+    const path = target.success
+      ? target.data.path
+      : workspaceId === project.repositoryWorkspaceId
+        ? project.path
+        : null;
+    if (!path) {
       return err({
         type: 'workspace-not-found',
         workspaceId,
-        message: 'The selected workspace no longer exists.',
+        message: target.success ? 'The selected workspace has no path.' : target.error.message,
       });
     }
-    if (resolved.projectId !== project.id || !hostRefEquals(resolved.host, projectHost)) {
-      return err({
-        type: 'workspace-not-supported',
-        message: 'The selected workspace belongs to a different runtime host.',
-      });
-    }
-    workspace = {
-      kind: 'directory',
-      path: hostFileRef(resolved.host, hostPathFromNative(resolved.path)),
-    };
+    workspace = { kind: 'directory', path: hostFileRef(projectHost, hostPathFromNative(path)) };
   } else {
     return err({
       type: 'workspace-not-supported',
@@ -239,5 +249,9 @@ async function loadDeploymentProjectSettings(
     baseRemote: effective.baseRemote.value,
     preservePatterns,
     pushRemote: effective.pushRemote.value,
+    stalePushRemote:
+      effective.pushRemote.provenance.kind === 'broken-setting'
+        ? effective.pushRemote.provenance.staleValue
+        : null,
   };
 }

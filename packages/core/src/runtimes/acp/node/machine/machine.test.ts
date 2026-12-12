@@ -72,6 +72,22 @@ describe('decide Prompt', () => {
   });
 });
 
+describe('decide after ProcessClosed', () => {
+  it.each([
+    { type: 'AgentsChanged', runningCount: 1 },
+    { type: 'AgentActivity', active: true },
+  ] as const)('rejects Prompt and ignores Cancel after a late $type', (event) => {
+    const closed = evolve(makeReady(), { type: 'ProcessClosed', exitCode: 1 }).state;
+    const { state } = evolve(closed, event);
+
+    expect(decide(state, { type: 'Prompt', prompt })).toMatchObject({
+      success: false,
+      error: { type: 'invalid_state' },
+    });
+    expect(decide(state, { type: 'Cancel' })).toEqual({ success: true, data: [] });
+  });
+});
+
 describe('decide QueuePrompt', () => {
   it('queues while a turn is already in flight', () => {
     const result = decide(makeWorking(), { type: 'QueuePrompt', prompt });
@@ -86,6 +102,17 @@ describe('decide QueuePrompt', () => {
     if (!isOk(result)) return;
     expect(result.data).toEqual([{ type: 'PromptQueued', prompt }]);
   });
+});
+
+it('rejects a queued edit after the prompt has left the queue', () => {
+  expect(
+    decide(makeWorking(), {
+      type: 'EditQueuedPrompt',
+      id: prompt.id,
+      input: { text: 'Would be an edit' },
+      updatedAt: 200,
+    })
+  ).toMatchObject({ success: false, error: { type: 'invalid_state' } });
 });
 
 describe('lifecycle control', () => {
@@ -155,6 +182,95 @@ describe('lifecycle control', () => {
     }).state;
 
     expect(completed.lastTurnErrored).toBe(false);
+  });
+
+  it('clears pending permission requests when a turn ends', () => {
+    const pending = evolve(makeWorking(), { type: 'PermissionRequested', request: permRequest });
+    const { state, effects } = evolve(pending.state, {
+      type: 'TurnEnded',
+      outcome: { kind: 'stopped', stopReason: 'end_turn' },
+    });
+
+    expect(state.pendingPermissions).toEqual([]);
+    expect(effects).toContainEqual({
+      type: 'permissionResolved',
+      requestId: 'req-1',
+      cancelled: true,
+    });
+  });
+
+  it('keeps a child session request pending when a turn ends, until that child ends', () => {
+    const running = evolve(makeWorking(), { type: 'AgentsChanged', runningCount: 1 }).state;
+    const pending = evolve(running, {
+      type: 'PermissionRequested',
+      request: permRequest,
+      owner: { kind: 'child', sessionId: 'child-1' },
+    }).state;
+    const ended = evolve(pending, {
+      type: 'TurnEnded',
+      outcome: { kind: 'stopped', stopReason: 'end_turn' },
+    });
+    expect(ended.state.pendingPermissions).toHaveLength(1);
+    expect(ended.effects).not.toContainEqual(
+      expect.objectContaining({ type: 'permissionResolved' })
+    );
+
+    const other = evolve(ended.state, { type: 'ChildSessionEnded', childSessionId: 'child-2' });
+    expect(other.state.pendingPermissions).toHaveLength(1);
+    const own = evolve(other.state, { type: 'ChildSessionEnded', childSessionId: 'child-1' });
+    expect(own.state.pendingPermissions).toEqual([]);
+    expect(own.effects).toEqual([
+      { type: 'permissionResolved', requestId: 'req-1', cancelled: true },
+    ]);
+  });
+
+  it('cancels a request that arrives while the session is idle', () => {
+    const { state, effects } = evolve(makeReady(), {
+      type: 'PermissionRequested',
+      request: permRequest,
+    });
+
+    expect(state.pendingPermissions).toEqual([]);
+    expect(effects).toEqual([{ type: 'permissionResolved', requestId: 'req-1', cancelled: true }]);
+  });
+
+  it('keeps the agent turn open while its permission request is unanswered', () => {
+    const active = evolve(makeReady(), { type: 'AgentActivity', active: true }).state;
+    const pending = evolve(active, { type: 'PermissionRequested', request: permRequest }).state;
+    const quiet = evolve(pending, { type: 'AgentActivity', active: false }).state;
+
+    expect(quiet.agentTurnActive).toBe(true);
+    expect(quiet.pendingPermissions).toHaveLength(1);
+  });
+
+  it('clears an unattributed request once the background agents are gone', () => {
+    const running = evolve(makeReady(), { type: 'AgentsChanged', runningCount: 1 }).state;
+    const pending = evolve(running, {
+      type: 'PermissionRequested',
+      request: permRequest,
+      owner: { kind: 'unattributed' },
+    }).state;
+    const { state, effects } = evolve(pending, { type: 'AgentsChanged', runningCount: 0 });
+
+    expect(state.pendingPermissions).toEqual([]);
+    expect(effects).toContainEqual({
+      type: 'permissionResolved',
+      requestId: 'req-1',
+      cancelled: true,
+    });
+  });
+
+  it('clears pending permission requests when a replay ends', () => {
+    const replaying = evolve(initialMachineState(CONV_ID), { type: 'ReplayStarted' }).state;
+    const pending = evolve(replaying, { type: 'PermissionRequested', request: permRequest }).state;
+    const { state, effects } = evolve(pending, { type: 'ReplayEnded', status: 'complete' });
+
+    expect(state.pendingPermissions).toEqual([]);
+    expect(effects).toContainEqual({
+      type: 'permissionResolved',
+      requestId: 'req-1',
+      cancelled: true,
+    });
   });
 
   it('drains one queued prompt when a turn ends', () => {
@@ -311,6 +427,33 @@ describe('SessionMachine wrapper', () => {
     expect(machine.canSubmit).toBe(false);
     expect(machine.canCancel).toBe(true);
     expect(machine.sessionState().activeTurnId).toBe('conv-test:turn:0');
+  });
+
+  it('clears agentTurnActive and backgroundAgentCount when ProcessClosed arrives', () => {
+    const machine = new SessionMachine(CONV_ID);
+    machine.apply({ type: 'SessionReady' });
+    machine.apply({ type: 'AgentActivity', active: true });
+    machine.apply({ type: 'AgentsChanged', runningCount: 2 });
+    expect(machine.sessionState().isGenerating).toBe(true);
+    expect(machine.sessionState().canCancel).toBe(true);
+
+    machine.apply({ type: 'ProcessClosed', exitCode: 1 });
+
+    const state = machine.sessionState();
+    expect(state.lifecycle).toBe('closed');
+    expect(state.agentTurnActive).toBe(false);
+    expect(state.backgroundAgentCount).toBe(0);
+    expect(state.isGenerating).toBe(false);
+    expect(state.canCancel).toBe(false);
+
+    const promptResult = machine.dispatch({ type: 'Prompt', prompt });
+    expect(isErr(promptResult)).toBe(true);
+
+    const cancelResult = machine.dispatch({ type: 'Cancel' });
+    expect(isOk(cancelResult)).toBe(true);
+    if (isOk(cancelResult)) {
+      expect(cancelResult.data).toEqual([]);
+    }
   });
 });
 

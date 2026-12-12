@@ -7,6 +7,7 @@ import type {
 import * as databaseInstance from '@main/db/instance';
 import {
   createShutdownCoordinator,
+  requestBackupFlushes,
   runQuitCleanup,
   shouldAllowWindowClose,
   type ShutdownCoordinatorDependencies,
@@ -84,10 +85,11 @@ afterEach(() => {
 });
 
 describe('quit cleanup phases', () => {
-  it('closes the database after app scope and before telemetry', async () => {
+  it('closes the database after app scope and telemetry', async () => {
+    const retryFailedClears = vi.fn();
     configureQuitCleanupServices({
       automations: { stop: mocks.automationsStop },
-      editorBuffers: { dispose: mocks.editorBuffersDispose },
+      editorBuffers: { dispose: mocks.editorBuffersDispose, retryFailedClears },
       projects: {
         dispose: mocks.projectsDispose,
         release: mocks.projectsRelease,
@@ -100,6 +102,10 @@ describe('quit cleanup phases', () => {
 
     expect(mocks.closeAppDb).toHaveBeenCalledOnce();
     expect(mocks.editorBuffersDispose).toHaveBeenCalledOnce();
+    // Backup clears that failed get one last bounded try before the store closes.
+    expect(retryFailedClears.mock.invocationCallOrder[0]!).toBeLessThan(
+      mocks.editorBuffersDispose.mock.invocationCallOrder[0]!
+    );
     expect(mocks.projectsRelease.mock.invocationCallOrder[0]!).toBeLessThan(
       mocks.runtimesDispose.mock.invocationCallOrder[0]!
     );
@@ -107,10 +113,10 @@ describe('quit cleanup phases', () => {
       mocks.projectsDispose.mock.invocationCallOrder[0]!
     );
     expect(mocks.appScopeDispose.mock.invocationCallOrder[0]!).toBeLessThan(
-      mocks.closeAppDb.mock.invocationCallOrder[0]!
-    );
-    expect(mocks.closeAppDb.mock.invocationCallOrder[0]!).toBeLessThan(
       mocks.telemetryDispose.mock.invocationCallOrder[0]!
+    );
+    expect(mocks.telemetryDispose.mock.invocationCallOrder[0]!).toBeLessThan(
+      mocks.closeAppDb.mock.invocationCallOrder[0]!
     );
     expect(mocks.closeAppDb.mock.invocationCallOrder[0]!).toBeLessThan(
       mocks.projectsDispose.mock.invocationCallOrder[0]!
@@ -180,22 +186,63 @@ describe('shutdown coordinator', () => {
     expect(harness.exit).toHaveBeenCalledWith(0);
   });
 
-  it('revokes renderer capability when the renderer starts loading', async () => {
+  it('keeps prompting after iframe and webview loads in the window', async () => {
     const harness = createHarness();
+    // Electron emits these on the main window for an HTML preview iframe or a browser tab.
     harness.window.emitWebContents('did-start-loading');
+    harness.window.emitWebContents('did-start-navigation', { isMainFrame: false });
+    harness.window.emitWebContents('did-frame-navigate', {}, 'about:srcdoc', 200, 'OK', false);
+    harness.window.emitWebContents('did-navigate-in-page', {}, 'app://emdash/#x', true);
+    harness.window.emitWebContents('did-fail-load', {}, -2, 'ERR_FAILED', 'https://x.test', false);
+    harness.window.emitWebContents('did-stop-loading');
+
+    const pending = harness.coordinator.handleQuitRequested();
+    const confirmation = await harness.nextEvent('quit-confirmation-requested');
+    harness.coordinator.resolveQuitConfirmation(confirmation.requestId, false);
+    await pending;
+
+    expect(harness.runCleanup).not.toHaveBeenCalled();
+    expect(harness.coordinator.state).toBe('idle');
+  });
+
+  it.each([
+    [
+      'a main-frame navigation or reload',
+      'did-navigate',
+      [{}, 'app://emdash/index.html', 200, 'OK'],
+    ],
+    ['a failed main-frame load', 'did-fail-load', [{}, -2, 'ERR_FAILED', 'app://emdash/', true]],
+    ['the renderer process is gone', 'render-process-gone', [{}, { reason: 'crashed' }]],
+  ])('skips renderer stages after %s', async (_name, event, args) => {
+    const harness = createHarness();
+    harness.window.emitWebContents(event, ...args);
 
     await harness.coordinator.handleQuitRequested();
 
     expect(harness.events).toEqual([]);
     expect(harness.runCleanup).toHaveBeenCalledOnce();
+    expect(harness.exit).toHaveBeenCalledWith(0);
   });
 
-  it('cancels a pending confirmation when the renderer starts loading', async () => {
+  it('prompts again once the reloaded renderer reports ready', async () => {
+    const harness = createHarness();
+    harness.window.emitWebContents('did-navigate', {}, 'app://emdash/index.html', 200, 'OK');
+    harness.coordinator.markShutdownReady();
+
+    const pending = harness.coordinator.handleQuitRequested();
+    const confirmation = await harness.nextEvent('quit-confirmation-requested');
+    harness.coordinator.resolveQuitConfirmation(confirmation.requestId, false);
+    await pending;
+
+    expect(harness.runCleanup).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending confirmation when the main frame navigates', async () => {
     const harness = createHarness();
     const pending = harness.coordinator.handleQuitRequested();
     const confirmation = await harness.nextEvent('quit-confirmation-requested');
 
-    harness.window.emitWebContents('did-start-loading');
+    harness.window.emitWebContents('did-navigate', {}, 'app://emdash/index.html', 200, 'OK');
     await pending;
 
     expect(harness.events).toContainEqual({
@@ -326,11 +373,11 @@ interface FakeWindow {
   readonly window: BrowserWindow;
   readonly show: ReturnType<typeof vi.fn>;
   readonly focus: ReturnType<typeof vi.fn>;
-  emitWebContents(event: string): void;
+  emitWebContents(event: string, ...args: unknown[]): void;
 }
 
 function createFakeWindow(id: number): FakeWindow {
-  const webContentsListeners = new Map<string, () => void>();
+  const webContentsListeners = new Map<string, (...args: unknown[]) => void>();
   const windowListeners = new Map<string, () => void>();
   const show = vi.fn();
   const focus = vi.fn();
@@ -343,7 +390,7 @@ function createFakeWindow(id: number): FakeWindow {
     webContents: {
       id,
       isDestroyed: () => false,
-      on: (event: string, listener: () => void) => {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
         webContentsListeners.set(event, listener);
       },
     },
@@ -355,7 +402,7 @@ function createFakeWindow(id: number): FakeWindow {
     window,
     show,
     focus,
-    emitWebContents: (event) => webContentsListeners.get(event)?.(),
+    emitWebContents: (event, ...args) => webContentsListeners.get(event)?.(...args),
   };
 }
 
@@ -407,3 +454,47 @@ function createHarness(
     },
   };
 }
+
+describe('unsaved-buffer backup flush requests', () => {
+  function fakeWindow() {
+    const listeners = new Map<string, (event?: unknown) => void>();
+    return {
+      window: {
+        on: (name: string, listener: (event?: unknown) => void) => listeners.set(name, listener),
+      },
+      fire: (name: string, event?: unknown) => listeners.get(name)?.(event),
+    };
+  }
+
+  it.each(['query-session-end', 'session-end'])(
+    'asks the renderer to flush on %s without holding the session end',
+    (name) => {
+      const { window, fire } = fakeWindow();
+      const emit = vi.fn();
+      requestBackupFlushes(window as never, emit);
+      const event = { reasons: ['shutdown'], preventDefault: vi.fn() };
+
+      fire(name, event);
+
+      expect(emit).toHaveBeenCalledExactlyOnceWith({
+        type: 'flush-editor-backups',
+        reason: 'session-end',
+      });
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+  );
+
+  it('only asks the renderer to flush when the window loses focus', () => {
+    const { window, fire } = fakeWindow();
+    const emit = vi.fn();
+    requestBackupFlushes(window as never, emit);
+
+    fire('blur');
+
+    // The renderer's single flush also retries refused clears, so a focus change waits once.
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      type: 'flush-editor-backups',
+      reason: 'window-blur',
+    });
+  });
+});

@@ -18,7 +18,7 @@ const GRACE_WINDOW_MS = 400;
 
 type QuitCleanupServices = {
   automations: Pick<AutomationsService, 'stop'>;
-  editorBuffers: Pick<EditorBufferService, 'dispose'>;
+  editorBuffers: Pick<EditorBufferService, 'dispose' | 'retryFailedClears'>;
   projects: Pick<ProjectAttachmentManager, 'dispose' | 'release'>;
   pullRequests: Pick<PullRequestsRegistration, 'dispose'>;
   runtimes: { dispose(): Promise<void> };
@@ -57,16 +57,25 @@ function criticalPhases(services: QuitCleanupServices): Phase<void>[] {
       run: () => appScope.dispose(),
     },
     {
+      name: 'telemetry-service',
+      run: () => telemetryService.dispose(),
+    },
+    {
       name: 'database',
       run: () => closeAppDb(),
     },
     {
       name: 'editor-buffers',
-      run: async () => services.editorBuffers.dispose(),
-    },
-    {
-      name: 'telemetry-service',
-      run: () => telemetryService.dispose(),
+      run: async () => {
+        // One last bounded try (one 200 ms busy wait at most) for clears that failed. It must
+        // never fail the phase; closing the store does, as before.
+        try {
+          services.editorBuffers.retryFailedClears();
+        } catch {
+          // The store logs its own failures once.
+        }
+        await services.editorBuffers.dispose();
+      },
     },
   ];
 }

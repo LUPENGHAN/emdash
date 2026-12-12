@@ -14,7 +14,10 @@ import { type JobError, type JobInput, type JobProgress, type JobResult } from '
 import type Database from 'better-sqlite3';
 import { and, eq, isNull } from 'drizzle-orm';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
-import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
+import {
+  conversationRegistryTable as conversations,
+  liveConversations,
+} from '@core/features/conversations/api/node/registry';
 import { projectEvents } from '@core/features/projects/api/node/project-events';
 import type { TaskService } from '@core/features/tasks/api/node/task-service';
 import {
@@ -57,6 +60,14 @@ type RecentConversationRow = {
   project_id: string;
   task_id: string;
 };
+
+/**
+ * Index rows whose project is tombstoned or gone are not results: a project deletion only
+ * clears its rows when it completes, and an interrupted one may leave them behind.
+ * Project rows carry their own id in `item_id`; task and conversation rows in `project_id`.
+ */
+const LIVE_PROJECT_FILTER = `COALESCE(project_id, item_id) IN
+  (SELECT id FROM projects WHERE deleted_at IS NULL)`;
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
@@ -203,7 +214,11 @@ export class SearchService {
                 `SELECT item_type, item_id, project_id, task_id, title, keywords, 0 AS rank
                  FROM search_index
                  WHERE item_type = ? AND task_id = ?
+                   AND item_id IN (
+                     SELECT id FROM conversations WHERE task_id = ? AND untracked_at IS NULL
+                   )
                    AND (title LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')
+                   AND ${LIVE_PROJECT_FILTER}
                  ORDER BY CASE
                    WHEN lower(title) = lower(?) THEN 0
                    WHEN title LIKE ? ESCAPE '\\' THEN 1
@@ -214,6 +229,7 @@ export class SearchService {
               )
               .all(
                 kind,
+                taskId,
                 taskId,
                 fuzzyPattern,
                 fuzzyPattern,
@@ -228,6 +244,7 @@ export class SearchService {
                  FROM search_index
                  WHERE item_type = ?
                    AND (title LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')
+                   AND ${LIVE_PROJECT_FILTER}
                  ORDER BY CASE
                    WHEN lower(title) = lower(?) THEN 0
                    WHEN title LIKE ? ESCAPE '\\' THEN 1
@@ -271,7 +288,8 @@ export class SearchService {
       ? this.deps.sqlite.prepare(
           `SELECT t.id, t.name, t.project_id
            FROM tasks t
-           WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND t.project_id = ?
+           WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+             AND t.project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL) AND t.project_id = ?
            ORDER BY t.last_interacted_at DESC
            LIMIT 10`
         )
@@ -279,6 +297,7 @@ export class SearchService {
           `SELECT t.id, t.name, t.project_id
            FROM tasks t
            WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+             AND t.project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL)
            ORDER BY t.last_interacted_at DESC
            LIMIT 10`
         );
@@ -302,7 +321,7 @@ export class SearchService {
         .prepare(
           `SELECT c.id, c.title, c.project_id, c.task_id
            FROM conversations c
-           WHERE c.task_id = ?
+           WHERE c.task_id = ? AND c.untracked_at IS NULL
            ORDER BY c.last_session_activity_at DESC
            LIMIT 10`
         )
@@ -470,7 +489,11 @@ export class SearchService {
         .leftJoin(workspaces, eq(workspaces.id, projects.repositoryWorkspaceId))
         .where(isNull(projects.deletedAt))
         .all();
-      const allConversations = this.deps.db.select().from(conversations).all();
+      const allConversations = this.deps.db
+        .select()
+        .from(conversations)
+        .where(liveConversations())
+        .all();
 
       const upsertStmt = this.deps.sqlite.prepare(
         `INSERT INTO search_index(item_type, item_id, project_id, task_id, title, keywords)

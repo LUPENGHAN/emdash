@@ -3,6 +3,7 @@ import { mcpServerSchema } from '#primitives/mcp/api';
 import {
   catalogSkillSchema,
   createSkillInputSchema,
+  skillFolderNameSchema,
   skillInstallPayloadSchema,
 } from '#primitives/skills/api';
 import { agentAuthStatusSchema } from '#services/agent-plugins/api/plugins/capabilities/auth';
@@ -107,6 +108,12 @@ export const startLoginCommandSchema = z.object({
 });
 
 export const providerCommandSchema = z.object({ providerId: z.string() });
+/** Provider env from the desktop main process (13.3): may hold credentials, never renderer input. */
+export const agentEnvSchema = z.record(z.string(), z.string());
+export const providerEnvsSchema = z.record(z.string(), agentEnvSchema);
+export const providerEnvCommandSchema = providerCommandSchema.extend({
+  env: agentEnvSchema.optional(),
+});
 export const sendLoginInputCommandSchema = providerCommandSchema.extend({ data: z.string() });
 export const resizeLoginCommandSchema = providerCommandSchema.extend({
   cols: z.number().int().positive(),
@@ -116,7 +123,12 @@ export const markUrlHandledCommandSchema = providerCommandSchema.extend({ urlId:
 
 export const mcpServerListSchema = z.array(mcpServerSchema);
 export const installedSkillsSchema = z.array(catalogSkillSchema);
-export { createSkillInputSchema, mcpServerSchema, skillInstallPayloadSchema };
+export {
+  createSkillInputSchema,
+  mcpServerSchema,
+  skillFolderNameSchema,
+  skillInstallPayloadSchema,
+};
 
 export type AgentConfigError = z.infer<typeof agentConfigErrorSchema>;
 export type AgentConfigAuthError = z.infer<typeof agentConfigAuthErrorSchema>;

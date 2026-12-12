@@ -160,6 +160,11 @@ export function createConversationsWireController(
       (client) => client.acp.session.state(key, name).asLiveSource()
     )
   );
+  const acpSubagent = forwardLiveModel(conversationsContract.acp.subagent, (key, name) =>
+    resolveConversationRuntimeSource(options, target(key.conversationId), (client) =>
+      client.acp.subagent.state(key, name).asLiveSource()
+    )
+  );
   const tuiSessions = forwardLiveModel(conversationsContract.tui.sessions, (key, name) =>
     resolveProjectRuntimeSource(
       options,
@@ -453,6 +458,7 @@ export function createConversationsWireController(
         run(input.conversationId, (client) => client.acp.exportRawAcpLog(input, callOptions(meta))),
       sessions: acpSessions,
       session: acpSession,
+      subagent: acpSubagent,
       terminalOutput: async ({ conversationId, terminalId }) =>
         resolveConversationRuntimeSource(options, target(conversationId), (client) =>
           client.acp.terminalOutput.handle({ terminalId }).asLiveSource()

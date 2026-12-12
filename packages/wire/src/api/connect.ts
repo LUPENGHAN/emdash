@@ -9,7 +9,9 @@ import {
 } from './blob-channel';
 import type { LiveSnapshot, LiveUpdate } from './channel';
 import type { WireInstrumentation } from './instrumentation';
+import { revokeReceivedCopy } from './ownership';
 import {
+  isWireError,
   WireError,
   type SerializedWireError,
   type WireFileMeta,
@@ -100,6 +102,10 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
   const pending = new Map<string, PendingCall>();
   const heldCallIds: string[] = [];
   const attachments = new Map<string, Attachment>();
+  // A stamped frame belongs to exactly one server attachment. A missing stamp
+  // is accepted for compatibility with old peers that used topic-only frames.
+  const isStaleTopicFrame = (topic: string, attachId: string | undefined): boolean =>
+    attachId !== undefined && attachments.get(topic)?.attachId !== attachId;
   const blobConsumers = new Map<string, BlobConsumer>();
   const blobProducers = new Map<string, BlobProducer>();
   const disconnectListeners = new Set<() => void>();
@@ -138,16 +144,23 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
     }
 
     if (message.kind === 'update') {
-      for (const push of attachments.get(message.topic)?.pushes ?? []) push(message.update);
+      if (isStaleTopicFrame(message.topic, message.attachId)) return;
+      const pushes = attachments.get(message.topic)?.pushes;
+      if (!pushes) return;
+      // Several subscribers read this one object: none may keep it (see ownership.ts).
+      if (pushes.size !== 1) revokeReceivedCopy(message.update);
+      for (const push of pushes) push(message.update);
       return;
     }
 
     if (message.kind === 'topic-gap') {
+      if (isStaleTopicFrame(message.topic, message.attachId)) return;
       notifyReattached(attachments.get(message.topic));
       return;
     }
 
     if (message.kind === 'topic-error') {
+      if (isStaleTopicFrame(message.topic, message.attachId)) return;
       const entry = attachments.get(message.topic);
       const error = wireErrorFromSerialized(message.error);
       notifyReattachError(entry, error, { retrying: message.retrying });
@@ -417,7 +430,7 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
       transport.post(pendingCall.message);
       pendingCall.posted = true;
     } catch (error) {
-      if (!holdsWhileDisconnected || isStructuredCloneError(error)) {
+      if (!holdsWhileDisconnected || isUnsendable(error)) {
         pending.delete(pendingCall.message.id);
         pendingCall.cleanup();
         pendingCall.reject(createPostError(pendingCall.message, error));
@@ -442,7 +455,7 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
         pendingCall.posted = true;
         flushed.add(id);
       } catch (error) {
-        if (isStructuredCloneError(error)) {
+        if (isUnsendable(error)) {
           pending.delete(id);
           pendingCall.cleanup();
           pendingCall.reject(createPostError(pendingCall.message, error));
@@ -551,7 +564,11 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
         current.attemptAbort?.abort(new WireError('CANCELLED', 'Wire attach cancelled'));
         current.attemptAbort = null;
         try {
-          transport.post({ kind: 'detach', topic });
+          transport.post({
+            kind: 'detach',
+            topic,
+            ...(current.attachId === undefined ? {} : { attachId: current.attachId }),
+          });
         } catch {
           // The peer may already be disconnected; local teardown is complete.
         }
@@ -585,7 +602,11 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
       for (const [topic, entry] of attachments) {
         entry.attemptAbort?.abort(new WireError('DISCONNECTED', 'Wire connection disposed'));
         try {
-          transport.post({ kind: 'detach', topic });
+          transport.post({
+            kind: 'detach',
+            topic,
+            ...(entry.attachId === undefined ? {} : { attachId: entry.attachId }),
+          });
         } catch {
           // The underlying transport may already be disconnected.
         }
@@ -628,7 +649,8 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
     try {
       transport.post(message);
     } catch (error) {
-      if (holdsWhileDisconnected) {
+      // An oversized blob frame fails its own transfer (the caller closes it); the link is fine.
+      if (holdsWhileDisconnected && !isUnsendable(error)) {
         connected = false;
         return;
       }
@@ -784,7 +806,22 @@ function toWireError(error: unknown): WireError {
   });
 }
 
+/** The message itself cannot be sent; holding and retrying it would fail the same way. */
+function isUnsendable(error: unknown): boolean {
+  return isStructuredCloneError(error) || isWireError(error, 'TOO_LARGE');
+}
+
 function createPostError(message: WireMessage, error: unknown): WireError {
+  if (isWireError(error, 'TOO_LARGE')) {
+    return new WireError(
+      'TOO_LARGE',
+      `Wire ${describeRequest(message)} is too large to send: ${error.message}`,
+      {
+        cause: error,
+        delivery: 'not-sent',
+      }
+    );
+  }
   if (isStructuredCloneError(error)) {
     const callContext = message.kind === 'call' ? `Wire call '${message.path}'` : 'Wire message';
     const inputFailure =

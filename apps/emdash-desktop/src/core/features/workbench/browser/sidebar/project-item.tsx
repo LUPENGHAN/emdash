@@ -288,7 +288,12 @@ export const SidebarProjectItem = observer(function SidebarProjectItem({
         ) : (
           <ContextMenu.Item
             variant="destructive"
+            disabled={project.creation?.kind === 'running'}
             onClick={() => {
+              if (isUnregisteredProject(project)) {
+                void getProjectManagerStore().deleteProject(projectId);
+                return;
+              }
               void confirmDeleteProject({
                 projectId,
                 projectLabel: project.name ?? 'this project',

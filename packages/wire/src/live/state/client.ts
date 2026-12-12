@@ -3,6 +3,7 @@ import type { Clock } from '@emdash/shared/scheduling';
 import type z from 'zod';
 import type { LiveCursor, LiveSnapshot, LiveUpdate } from '../../api/channel';
 import type { WireInstrumentation } from '../../api/instrumentation';
+import type { WireError } from '../../api/protocol';
 import { LiveFollower, type LiveResyncFailurePolicy } from '../follower';
 import { createPlainStore, createStateMaterializer, type StateStore } from '../replica/store';
 import { LiveStateWaiters } from './waiters';
@@ -23,6 +24,8 @@ export type LiveStateClientOptions<T = unknown> = {
   onSeeded?: () => void;
   /** Composition hook invoked on every applied update before change/waiter handling. */
   onApplied?: (update: LiveUpdate) => void;
+  /** A resync snapshot was too large to transfer; see `LiveFollower`. */
+  onTooLarge?: (error: WireError) => void;
 };
 
 export class LiveStateClient<T> {
@@ -83,6 +86,11 @@ export class LiveStateClient<T> {
   /** Resolves only once the follower is fresh; see `LiveFollower.refresh`. */
   refresh(): Promise<void> {
     return this.follower.refresh();
+  }
+
+  /** The owner's first snapshot failed; see `LiveFollower.seedFailed`. */
+  seedFailed(): void {
+    this.follower.seedFailed();
   }
 
   /** Triggers a resync without exposing a promise; failures follow the policy. */

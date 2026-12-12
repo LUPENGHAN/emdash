@@ -1,6 +1,6 @@
 {
   "name": "@emdash/emdash-desktop",
-  "version": "1.2.14",
+  "version": "1.2.19",
   "description": "A cross-platform Electron app that orchestrates multiple coding agents in parallel",
   "keywords": [
     "claude",
@@ -55,7 +55,7 @@
     "typecheck": "tsgo --noEmit -p tsconfig.browser.json && tsgo --noEmit -p tsconfig.node.json && tsgo --noEmit -p scripts/release/tsconfig.json"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^1.1.0",
+    "@agentclientprotocol/sdk": "^1.9.0",
     "@emdash/chat-ui": "workspace:*",
     "@emdash/core": "workspace:*",
     "@emdash/plugins": "workspace:*",
@@ -140,6 +140,7 @@
     "electron": "45.4.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "fast-check": "^4.11.0",
     "framer-motion": "^12.33.0",
     "jsdom": "^31.0.1",
     "katex": "^0.19.1",
@@ -171,6 +172,46 @@
   },
   "nx": {
     "targets": {
+      "build": {
+        "inputs": [
+          "production",
+          "^production",
+          {
+            "fileset": "{projectRoot}/.env",
+            "includeIgnored": true
+          },
+          {
+            "fileset": "{projectRoot}/.env.local",
+            "includeIgnored": true
+          },
+          {
+            "fileset": "{projectRoot}/.env.production",
+            "includeIgnored": true
+          },
+          {
+            "fileset": "{projectRoot}/.env.production.local",
+            "includeIgnored": true
+          },
+          {
+            "env": "VITE_POSTHOG_KEY"
+          },
+          {
+            "env": "VITE_POSTHOG_HOST"
+          },
+          {
+            "env": "VITE_BUILD"
+          },
+          {
+            "env": "VITE_FEEDBACK_RELAY_URL"
+          },
+          {
+            "env": "VITE_WAITLIST_API_URL"
+          },
+          {
+            "env": "VITE_LOG_LEVEL"
+          }
+        ]
+      },
       "test": {
         "executor": "nx:run-commands",
         "options": {

@@ -4,6 +4,7 @@ import { takePopoutReturns } from '@core/features/workbench/api/browser/popout/p
 import { useRegisterNotificationOpenHandlers } from '@core/features/workbench/contributions/browser/notification-open-handlers';
 import { COMMAND_CATALOG } from '@core/manifests/shared/command-catalog';
 import { scopes } from '@core/primitives/view-scopes/browser';
+import { editCommandForHostEvent, runEditCommand } from '@renderer/lib/edit-commands';
 import { getDesktopWireClient } from '@renderer/lib/runtime/desktop-wire-client';
 
 export function AppMenuEvents({ onOpenSettings }: { onOpenSettings?: () => boolean | void }) {
@@ -21,6 +22,8 @@ export function AppMenuEvents({ onOpenSettings }: { onOpenSettings?: () => boole
       const nextUnsubscribe = await client.host.events.subscribe(undefined, {
         onEvent: (event) => {
           if (event.type === 'popout-returns-pending') void takePopoutReturns();
+          const edit = editCommandForHostEvent(event);
+          if (edit) runEditCommand(edit);
           // A pop-out window in front runs its shortcuts itself.
           if (event.type === 'menu-command' && !event.popoutId) {
             const command = COMMAND_CATALOG.byId(event.commandId);

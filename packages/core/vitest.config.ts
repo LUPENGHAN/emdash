@@ -14,7 +14,10 @@ export default defineConfig({
     environment: 'node',
     // Workspace tests also start native Git and language-server subprocesses.
     maxWorkers: 4,
-    setupFiles: [resolve(__dirname, '../../tooling/vitest/setup-isolated-home.mjs')],
+    setupFiles: [
+      resolve(__dirname, '../../tooling/vitest/setup-isolated-home.mjs'),
+      resolve(__dirname, '../../tooling/vitest/setup-fast-check.mjs'),
+    ],
     include: ['**/*.test.ts', '**/*.test.tsx'],
   },
 });

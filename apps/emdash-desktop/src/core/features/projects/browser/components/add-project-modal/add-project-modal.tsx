@@ -1,8 +1,9 @@
+import { hostRef } from '@emdash/core/primitives/host/api';
 import { Dialog, Input, ModalLayout, SelectableCard, toast } from '@emdash/ui/react/primitives';
 import { useQuery } from '@tanstack/react-query';
 import { DownloadIcon, FolderOpenIcon, PlusIcon } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAccounts } from '@core/features/integrations/api/browser/use-provider-accounts';
 import { deriveConnectionMachineStatusKind } from '@core/features/machines/api/browser/machine-status-kind';
 import { getMachinesStore } from '@core/features/machines/contributions/app-stores';
@@ -27,9 +28,12 @@ import { useNavigate } from '@core/primitives/navigation/browser/navigation-hook
 import { basenameFromAnyPath } from '@core/primitives/path-name/api';
 import { createRequiredProviderAccountSelectState } from '@core/primitives/provider-accounts/api/account-select-state';
 import type { SshConfig } from '@core/primitives/ssh/api';
+import { useRemoteModelState } from '@core/primitives/wire/browser/use-remote-model-state';
+import { hostsContract, type HostAvailabilityState } from '@core/services/hosts/api';
+import { getHostAvailabilityRemote } from '@core/services/hosts/api/client';
 import { ClonePanel, CreateRepositoryPanel, PickExistingPanel } from './content';
 import { LocationSelector } from './location-selector';
-import { extractRepoName, useCloneMode, useCreateRepositoryMode, usePickMode } from './modes';
+import { extractRepoName, resolvePickTarget, useCloneMode, useCreateRepositoryMode } from './modes';
 import { UntrustedRepositoryNotice } from './untrusted-repository-notice';
 import { useProjectName } from './use-project-name';
 
@@ -42,12 +46,14 @@ export interface AddProjectModalProps {
   strategy?: Strategy;
   mode?: Mode;
   connectionId?: string;
+  initialPath?: string;
 }
 
 export const AddProjectModal = observer(function AddProjectModal({
   strategy: strategyProp,
   mode: modeProp,
   connectionId: connectionIdProp,
+  initialPath = '',
 }: AddProjectModalProps) {
   const modal = useModalController('addProjectModal');
   const [strategy, setStrategy] = useState<Strategy>(strategyProp ?? 'local');
@@ -66,6 +72,19 @@ export const AddProjectModal = observer(function AddProjectModal({
   );
   const selectedConnectionId =
     strategy === 'ssh' ? (connectionId ?? availableConnectionIds[0]) : connectionId;
+  const [observedAvailability, setObservedAvailability] = useState<{
+    connectionId: string;
+    state: HostAvailabilityState | undefined;
+  } | null>(null);
+  const remoteHostState =
+    strategy === 'ssh' &&
+    selectedConnectionId &&
+    observedAvailability?.connectionId === selectedConnectionId
+      ? observedAvailability.state
+      : undefined;
+  const isRemoteHostReady = strategy === 'local' || remoteHostState?.kind === 'ready';
+  const remoteHostGeneration =
+    remoteHostState?.kind === 'ready' ? remoteHostState.generation : null;
 
   const { navigate } = useNavigate();
 
@@ -101,7 +120,12 @@ export const AddProjectModal = observer(function AddProjectModal({
   };
 
   const defaultRepositoriesRootQuery = useQuery({
-    queryKey: ['projectDefaultRepositoriesRoot', strategy, selectedConnectionId],
+    queryKey: [
+      'projectDefaultRepositoriesRoot',
+      strategy,
+      selectedConnectionId,
+      remoteHostGeneration,
+    ],
     queryFn: async () => {
       let host: ProjectHostParams = { type: 'local' };
       if (strategy === 'ssh') {
@@ -114,7 +138,7 @@ export const AddProjectModal = observer(function AddProjectModal({
       if (!result.success) throw new Error(result.error.message);
       return result.data;
     },
-    enabled: strategy === 'local' || !!selectedConnectionId,
+    enabled: strategy === 'local' || (!!selectedConnectionId && isRemoteHostReady),
   });
   const defaultPath = defaultRepositoriesRootQuery.data ?? '';
 
@@ -148,52 +172,59 @@ export const AddProjectModal = observer(function AddProjectModal({
   const defaultRepositoryAccountSelect =
     repositoryProvider === 'github' ? defaultGitHubAccountSelect : defaultGitlabAccountSelect;
 
-  const pickState = usePickMode();
+  const [pickedPath, setPickedPath] = useState(initialPath);
+  const [initializeOverride, setInitializeOverride] = useState<boolean>();
+  const [pickError, setPickError] = useState<string>();
+  const changeInitialization = (value?: boolean) => {
+    setPickError(undefined);
+    setInitializeOverride(value);
+  };
   const createRepositoryState = useCreateRepositoryMode(
     defaultPath,
     repositoryProvider,
     mode === 'create' ? repositoryAccountSelect.selectedAccountId : null
   );
   const cloneState = useCloneMode(defaultPath);
-  const generatedProjectName = useMemo(() => {
-    switch (mode) {
-      case 'pick':
-        return basenameFromAnyPath(pickState.path);
-      case 'create':
-        return createRepositoryState.repositoryName;
-      case 'clone':
-        return extractRepoName(cloneState.repositoryUrl);
-    }
-  }, [cloneState.repositoryUrl, createRepositoryState.repositoryName, mode, pickState.path]);
-  const projectName = useProjectName(generatedProjectName);
-
-  const activeMode = { pick: pickState, create: createRepositoryState, clone: cloneState }[mode];
   const shouldCheckPickPathStatus =
     mode === 'pick' &&
-    pickState.path.trim().length > 0 &&
-    (strategy === 'local' || !!selectedConnectionId);
+    pickedPath.trim().length > 0 &&
+    (strategy === 'local' || (!!selectedConnectionId && isRemoteHostReady));
   const pickPathStatusQuery = useQuery({
-    queryKey: ['projectPathStatus', strategy, selectedConnectionId, pickState.path],
+    queryKey: [
+      'projectPathStatus',
+      strategy,
+      selectedConnectionId,
+      remoteHostGeneration,
+      pickedPath,
+    ],
     queryFn: async () =>
       strategy === 'ssh'
         ? (await getProjectsWireClient()).inspectProjectPath({
             type: 'ssh',
-            path: pickState.path,
+            path: pickedPath,
             connectionId: selectedConnectionId!,
+            includeTrackedFiles: true,
           })
         : (await getProjectsWireClient()).inspectProjectPath({
             type: 'local',
-            path: pickState.path,
+            path: pickedPath,
+            includeTrackedFiles: true,
           }),
     enabled: shouldCheckPickPathStatus,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const pickPathInspectionError = mode === 'pick' ? pickPathStatusQuery.data?.error : undefined;
-  const requiresGitInitialization =
-    mode === 'pick' &&
-    pickPathStatusQuery.data?.isDirectory === true &&
-    !pickPathStatusQuery.data.error &&
-    pickPathStatusQuery.data.isGitRepo === false;
-  const isCheckingPickPathStatus = shouldCheckPickPathStatus && pickPathStatusQuery.isPending;
+  const target = resolvePickTarget(pickedPath, pickPathStatusQuery.data, initializeOverride);
+  const projectName = useProjectName(
+    {
+      pick: basenameFromAnyPath(target.path),
+      create: createRepositoryState.repositoryName,
+      clone: extractRepoName(cloneState.repositoryUrl),
+    }[mode]
+  );
+  const existingProject = mode === 'pick' ? target.existingProject : undefined;
 
   const renderUntrustedRepositoryNotice = () => {
     if (pickPathInspectionError?.type !== 'inspect-failed') return undefined;
@@ -224,22 +255,29 @@ export const AddProjectModal = observer(function AddProjectModal({
   };
 
   const canSubmit =
-    activeMode.isValid &&
-    projectName.effectiveName.length > 0 &&
-    (strategy === 'local' || !!selectedConnectionId) &&
-    !isCheckingPickPathStatus &&
+    (mode === 'pick'
+      ? !!pickPathStatusQuery.data?.isDirectory &&
+        !pickPathStatusQuery.isError &&
+        !pickPathStatusQuery.isFetching
+      : mode === 'create'
+        ? createRepositoryState.isValid
+        : cloneState.isValid) &&
+    (!!existingProject || projectName.effectiveName.length > 0) &&
+    isRemoteHostReady &&
     !pickPathInspectionError &&
     (mode !== 'create' ||
       (!(repositoryProvider === 'github' ? githubAccountsQuery : gitlabAccountsQuery).isPending &&
         !!repositoryAccountSelect.selectedAccountId)) &&
-    (mode !== 'pick' ||
-      !requiresGitInitialization ||
-      !pickState.initGitRepository ||
-      !githubAccountsQuery.isPending) &&
+    (mode !== 'pick' || !target.initGitRepository || !githubAccountsQuery.isPending) &&
     submitState === 'idle';
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
+    if (existingProject) {
+      modal.dismiss();
+      navigate(projectViewDef({ projectId: existingProject.id }));
+      return;
+    }
     setSubmitState('creating');
     modal.setCloseGuard(true);
 
@@ -255,9 +293,9 @@ export const AddProjectModal = observer(function AddProjectModal({
         data = {
           mode: 'pick',
           name: projectName.effectiveName,
-          path: pickState.path,
-          initGitRepository: pickState.initGitRepository,
-          githubAccountId: pickState.initGitRepository
+          path: target.path,
+          initGitRepository: target.initGitRepository,
+          githubAccountId: target.initGitRepository
             ? (defaultGitHubAccountId ?? undefined)
             : undefined,
         };
@@ -286,8 +324,20 @@ export const AddProjectModal = observer(function AddProjectModal({
         break;
     }
 
+    const manager = getProjectManagerStore();
+    setPickError(undefined);
     try {
-      const result = await getProjectManagerStore().startProjectCreation(projectType, data, { id });
+      const result = await manager.startProjectCreation(projectType, data, { id });
+      if (mode === 'pick' && result.kind === 'creating') {
+        const completion = await result.completion;
+        if (!completion.success) {
+          throw new Error(
+            completion.error.type === 'not-repository'
+              ? 'The selected folder is not a Git repository.'
+              : completion.error.message
+          );
+        }
+      }
       modal.setCloseGuard(false);
 
       if (result.kind === 'existing') {
@@ -313,9 +363,16 @@ export const AddProjectModal = observer(function AddProjectModal({
       navigate(projectViewDef({ projectId: result.projectId }));
     } catch (error) {
       log.error(error);
+      if (mode === 'pick') {
+        manager.removeUnregisteredProject(id);
+        setPickError(error instanceof Error ? error.message : String(error));
+        setInitializeOverride(undefined);
+        await pickPathStatusQuery.refetch();
+      } else {
+        toast.error('Failed to check project', { description: String(error) });
+      }
       modal.setCloseGuard(false);
       setSubmitState('idle');
-      toast.error('Failed to check project', { description: String(error) });
     }
   };
 
@@ -334,14 +391,23 @@ export const AddProjectModal = observer(function AddProjectModal({
             onClick={() => void handleSubmit()}
             disabled={!canSubmit}
           >
-            {submitState === 'creating' ? 'Creating...' : 'Create'}
+            {existingProject
+              ? 'Go to project'
+              : submitState === 'creating'
+                ? 'Creating...'
+                : 'Create'}
           </ConfirmButton>
         </Dialog.Footer>
       }
     >
       <Dialog.Body className="gap-4">
         {/* Initial-focus target: keeps the modal from auto-focusing the first input. */}
-        <div data-autofocus tabIndex={-1} className="flex flex-col gap-4 outline-none">
+        <div
+          data-autofocus
+          tabIndex={-1}
+          inert={submitState === 'creating'}
+          className="flex flex-col gap-4 outline-none"
+        >
           <div className="flex items-center gap-2">
             <Input
               bare
@@ -360,8 +426,13 @@ export const AddProjectModal = observer(function AddProjectModal({
                   ? deriveConnectionMachineStatusKind(getMachinesStore().stateFor(machineId))
                   : 'idle'
               }
-              onSelectLocal={() => setStrategy('local')}
+              onSelectLocal={() => {
+                changeInitialization();
+                setStrategy('local');
+                setObservedAvailability(null);
+              }}
               onSelectMachine={(nextConnectionId) => {
+                changeInitialization();
                 setStrategy('ssh');
                 setConnectionId(nextConnectionId);
               }}
@@ -394,15 +465,31 @@ export const AddProjectModal = observer(function AddProjectModal({
               onSelect={setMode}
             />
           </div>
+          {strategy === 'ssh' && selectedConnectionId && (
+            <RemoteHostAvailabilityWatcher
+              key={selectedConnectionId}
+              connectionId={selectedConnectionId}
+              onStateChange={(state) =>
+                setObservedAvailability({ connectionId: selectedConnectionId, state })
+              }
+            />
+          )}
           {mode === 'pick' && (
             <PickExistingPanel
               strategy={strategy}
               connectionId={selectedConnectionId}
-              state={pickState}
+              onPick={(path) => {
+                setPickedPath(path);
+                changeInitialization();
+              }}
+              target={target}
+              onInitializeChange={changeInitialization}
+              pickError={pickError}
               getProjectsClient={getProjectsClient}
-              inspectionError={pickPathInspectionError?.message}
+              inspectionError={
+                pickPathInspectionError?.message ?? pickPathStatusQuery.error?.message
+              }
               untrustedRepositoryNotice={renderUntrustedRepositoryNotice()}
-              showInitializeGitPrompt={requiresGitInitialization}
             />
           )}
           {mode === 'create' && (
@@ -442,6 +529,13 @@ export const AddProjectModal = observer(function AddProjectModal({
               }
             />
           )}
+          {strategy === 'ssh' && selectedConnectionId && remoteHostState && !isRemoteHostReady && (
+            <p role="status" className="text-xs text-foreground-muted">
+              {remoteHostState.kind === 'preparing'
+                ? 'Connecting to the machine. Click Choose to see progress.'
+                : 'Click Choose in the directory field to connect the machine before creating the project.'}
+            </p>
+          )}
         </div>
       </Dialog.Body>
     </ModalLayout>
@@ -452,6 +546,30 @@ export const addProjectModal = defineModal<void>()({
   id: 'addProjectModal',
   component: AddProjectModal,
 });
+
+function RemoteHostAvailabilityWatcher({
+  connectionId,
+  onStateChange,
+}: {
+  connectionId: string;
+  onStateChange: (state: HostAvailabilityState | undefined) => void;
+}) {
+  const availability = useRemoteModelState(
+    hostsContract.availability,
+    getHostAvailabilityRemote,
+    { host: hostRef('remote', connectionId) },
+    'state'
+  );
+  const state = availability.status === 'live' ? availability.value : undefined;
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+
+  useEffect(() => {
+    onStateChangeRef.current(state);
+  }, [state]);
+
+  return null;
+}
 
 function ModeCard({
   mode,

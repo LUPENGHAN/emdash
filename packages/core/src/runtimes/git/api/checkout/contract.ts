@@ -34,8 +34,10 @@ import {
   commitSchema,
   downloadMetaSchema,
   gitChangeSchema,
+  gitCommitHashSchema,
   gitFilePathSchema,
   gitLogOptionsSchema,
+  safeGitRevisionSchema,
   gitLogResultSchema,
   normalizedDiffTargetSchema,
   pullJobInputSchema,
@@ -133,7 +135,8 @@ export const gitCheckoutContract = defineContract({
 
   getChangedFiles: fallible({
     input: checkoutSelectorSchema.extend({ target: normalizedDiffTargetSchema }),
-    data: z.object({ files: z.array(gitChangeSchema) }),
+    /** `mergeBase`: for a merge-base target, the commit the diff starts from. */
+    data: z.object({ files: z.array(gitChangeSchema), mergeBase: z.string().optional() }),
     error: gitCommandErrorSchema,
   }),
   getMergeBase: fallible({
@@ -160,19 +163,19 @@ export const gitCheckoutContract = defineContract({
     error: gitCommandErrorSchema,
   }),
   getCommit: fallible({
-    input: checkoutSelectorSchema.extend({ hash: z.string() }),
+    input: checkoutSelectorSchema.extend({ hash: gitCommitHashSchema }),
     data: z.object({ commit: commitSchema.nullable() }),
     error: gitCommandErrorSchema,
   }),
   getCommitFiles: fallible({
-    input: checkoutSelectorSchema.extend({ hash: z.string() }),
+    input: checkoutSelectorSchema.extend({ hash: gitCommitHashSchema }),
     data: z.object({ files: z.array(commitFileSchema) }),
     error: gitCommandErrorSchema,
   }),
   blame: fallible({
     input: checkoutSelectorSchema.extend({
       path: gitFilePathSchema,
-      ref: z.string().optional(),
+      ref: safeGitRevisionSchema.optional(),
     }),
     data: blameResultSchema,
     error: gitCommandErrorSchema,

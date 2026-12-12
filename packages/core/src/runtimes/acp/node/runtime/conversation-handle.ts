@@ -2,12 +2,13 @@ import type { Lease, Result, Serializable } from '@emdash/shared';
 import { ok, toSerializedError } from '@emdash/shared';
 import { createLifecycleCell, type LifecycleCell, type Scope } from '@emdash/shared/concurrency';
 import { runWithTimeout, type Clock } from '@emdash/shared/scheduling';
-import { acpErr, type AcpSessionStartMode } from '#runtimes/acp/api';
+import { acpErr, type AcpSessionStartMode, type QueuedPrompt } from '#runtimes/acp/api';
 import type { AgentTerminalManager } from '#runtimes/acp/node/agent-ports/terminal-manager';
 import type { SessionConfigCatalog } from '#runtimes/acp/node/session/cell';
 import {
   closedSessionState,
   emptyRetainedPresentation,
+  persistedPresentation,
   retainedConfig,
   suspendedSessionState,
   type ActivationSnapshot,
@@ -58,6 +59,10 @@ export class ConversationHandle {
   private disposedValue = false;
   private evictionPromiseValue: Promise<void> | null = null;
   private retainedValue: RetainedPresentation;
+  private activationWasUntouched = false;
+  private finalHistoryValue: SessionRecord['cell']['finalHistory'] = null;
+  /** Queued prompts that never reached the agent; in memory until the composer takes them. */
+  private returnedPromptsValue: readonly QueuedPrompt[] = [];
   private desiredRevisionValue = 0;
   private freshRequested = false;
   // An in-flight attachment can carry options read before an explicit selection completed.
@@ -126,6 +131,29 @@ export class ConversationHandle {
 
   get projection(): SessionLiveModels {
     return this.deps.projection;
+  }
+
+  /** Adds returned prompts at the end or, for ones ahead of them in the queue, before `beforeId`. */
+  returnPrompts(prompts: readonly QueuedPrompt[], beforeId?: string): void {
+    const known = new Set(this.returnedPromptsValue.map((prompt) => prompt.id));
+    const added = prompts.filter((prompt) => !known.has(prompt.id));
+    if (added.length === 0) return;
+    const current = [...this.returnedPromptsValue];
+    const at = current.findIndex((prompt) => prompt.id === beforeId);
+    current.splice(at < 0 ? current.length : at, 0, ...added);
+    this.setReturnedPrompts(current);
+  }
+
+  forgetReturnedPrompt(id: string): void {
+    const kept = this.returnedPromptsValue.filter((prompt) => prompt.id !== id);
+    if (kept.length !== this.returnedPromptsValue.length) this.setReturnedPrompts(kept);
+  }
+
+  private setReturnedPrompts(prompts: readonly QueuedPrompt[]): void {
+    this.returnedPromptsValue = prompts;
+    if (this.stateValue === 'suspended' || this.stateValue === 'stopping') this.publishSuspended();
+    const record = this.recordValue;
+    if (record && this.canPublishRecord(record)) this.syncRecord(record);
   }
 
   initializeSuspended(): void {
@@ -351,6 +379,27 @@ export class ConversationHandle {
     return this.stateValue === 'active' ? (this.recordValue ?? undefined) : undefined;
   }
 
+  get suspendedHistory() {
+    return this.stateValue === 'suspended' || this.stateValue === 'stopping'
+      ? this.finalHistoryValue
+      : null;
+  }
+
+  private retainFinalHistory(record: SessionRecord): void {
+    const final = record.cell.finalHistory;
+    if (!final || final === this.finalHistoryValue || !this.isEpochCurrent(record.epoch)) return;
+    this.finalHistoryValue = final;
+    if (this.activationWasUntouched && final.history.length === 0) {
+      // Undo the crash-safety write made before dispatch, now that the first RPC
+      // was definitively refused. Never replace a session with established history.
+      this.unstarted = true;
+      // If process exit already finished, don't turn its suspended intent back into
+      // an active one. This still enables the next send on the surviving handle.
+      if (this.stateValue !== 'suspended') this.saveIntent();
+    }
+    if (this.suspendedHistory) this.publishSuspended();
+  }
+
   isCurrentRecord(record: SessionRecord): boolean {
     return (
       this.isEpochCurrent(record.epoch) &&
@@ -362,6 +411,9 @@ export class ConversationHandle {
   }
 
   syncRecord(record: SessionRecord): void {
+    // The rejection may settle after bounded process-exit teardown. Only its
+    // own generation can correct the history, never a later activation.
+    if (record.cell.finalHistory) this.retainFinalHistory(record);
     if (!this.canPublishRecord(record)) return;
     if (this.stateValue === 'active') this.captureRetained(record);
     const snapshot = this.buildSnapshot(record);
@@ -377,7 +429,12 @@ export class ConversationHandle {
     if (record && this.canPublishRecord(record)) return record.cell.sessionState;
     return this.stateValue === 'killed' || this.stateValue === 'closed'
       ? closedSessionState
-      : suspendedSessionState;
+      : this.suspendedHistory
+        ? {
+            ...suspendedSessionState,
+            transcript: { ...this.suspendedHistory.position, activeTurn: null },
+          }
+        : suspendedSessionState;
   }
 
   materializationInput(): AcpStartInput {
@@ -468,7 +525,7 @@ export class ConversationHandle {
   ): Promise<Result<void, ActivationStartError>> {
     if (!this.isCurrentRecord(record)) return acpErr.conversationNotFound(this.conversationId);
     const saved = await this.deps.persistIntent(() => {
-      if (!this.isCurrentRecord(record)) return null;
+      if (!this.isCurrentRecord(record) || record.cell.sessionGone) return null;
       const sessionId = record.cell.acpSessionId;
       const replacePresentation = materialized && record.resumeOutcome === 'replaced-by-new';
       const retained = replacePresentation
@@ -480,12 +537,14 @@ export class ConversationHandle {
         onPersisted: () => {
           if (!this.isEpochCurrent(record.epoch)) return;
           this.descriptor = { ...this.descriptor, sessionId };
-          this.unstarted = unstarted;
+          if (!record.cell.sessionGone) this.unstarted = unstarted;
           this.initialQueueConsumed = initialQueueConsumed;
           if (replacePresentation) {
             this.retainedValue = emptyRetainedPresentation(this.retainedValue.configured);
           }
           if (materialized) {
+            this.activationWasUntouched = unstarted;
+            this.finalHistoryValue = null;
             this.everMaterialized = true;
           }
         },
@@ -522,7 +581,7 @@ export class ConversationHandle {
         unstarted,
         initialQueueConsumed,
         configured: retained.configured,
-        presentation: retained,
+        presentation: persistedPresentation(retained),
       } as unknown as Serializable,
       sessionId,
     };
@@ -589,7 +648,14 @@ export class ConversationHandle {
   }
 
   private publishSuspended(): void {
-    this.deps.projection.source.set({ kind: 'suspended', retained: this.retainedValue });
+    this.deps.projection.source.set({
+      kind: 'suspended',
+      retained: this.retainedValue,
+      transcript: this.finalHistoryValue
+        ? { ...this.finalHistoryValue.position, activeTurn: null }
+        : null,
+      returnedPrompts: this.returnedPromptsValue,
+    });
     this.deps.listProjector.suspend(this.descriptor);
   }
 
@@ -602,7 +668,16 @@ export class ConversationHandle {
       this.stateValue === 'materializing'
     );
     return {
-      state: this.stateValue === 'materializing' ? { ...state, canSubmit: true } : state,
+      state:
+        this.stateValue === 'materializing' || this.returnedPromptsValue.length > 0
+          ? {
+              ...state,
+              ...(this.stateValue === 'materializing' ? { canSubmit: true } : {}),
+              ...(this.returnedPromptsValue.length > 0
+                ? { returnedPrompts: [...this.returnedPromptsValue] }
+                : {}),
+            }
+          : state,
       config: {
         ...retainedConfig({ ...this.retainedValue, lastKnownCapabilities }),
         ...(this.stateValue === 'active' && record.cell.configCatalog.kind === 'ready'

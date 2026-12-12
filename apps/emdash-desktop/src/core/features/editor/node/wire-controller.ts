@@ -19,8 +19,10 @@ export function createEditorWireController(options: CreateEditorWireControllerOp
     lsp: createEditorLspImpl(options, editorContract.lsp),
     ...options.annotationResults,
     markdownAnnotationEvents,
-    saveBuffer: ({ uri, content, baseHash }) =>
-      options.editorBuffer.saveBuffer(uri, content, baseHash),
+    saveBuffer: ({ uri, content, baseEtag, baseHash }) =>
+      options.editorBuffer.saveBuffer(uri, content, baseEtag, baseHash ?? null),
+    getBuffer: ({ uri }) => options.editorBuffer.getBuffer(uri),
+    retryFailedClears: () => options.editorBuffer.retryFailedClears(),
     clearBuffer: ({ uri }) => options.editorBuffer.clearBuffer(uri),
     clearBuffers: ({ root }) => options.editorBuffer.clearBuffers(root),
     listBuffers: ({ root }) => options.editorBuffer.listBuffers(root),

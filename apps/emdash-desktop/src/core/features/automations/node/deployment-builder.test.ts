@@ -7,7 +7,7 @@ import { buildAutomationDeployment } from './deployment-builder';
 const mocks = vi.hoisted(() => ({
   getProjectById: vi.fn(),
   getRepoFacts: vi.fn(),
-  resolveWorkspace: vi.fn(),
+  resolveProjectWorkspace: vi.fn(),
   select: vi.fn(),
   rows: [] as unknown[][],
   resolveWorktreePool: vi.fn(),
@@ -16,7 +16,7 @@ const dependencies = {
   db: { select: mocks.select } as never,
   getProjectById: mocks.getProjectById,
   getRepoFacts: mocks.getRepoFacts,
-  resolveWorkspace: mocks.resolveWorkspace,
+  resolveProjectWorkspace: mocks.resolveProjectWorkspace,
   resolveWorktreePool: mocks.resolveWorktreePool,
 };
 const repositoryRef = hostFileRef(LOCAL_HOST_REF, hostPathFromNative('/repo'));
@@ -80,7 +80,10 @@ beforeEach(() => {
     success: true,
     data: '/worktrees/repo-12345678',
   });
-  mocks.resolveWorkspace.mockResolvedValue(null);
+  mocks.resolveProjectWorkspace.mockResolvedValue({
+    success: false,
+    error: { message: 'The selected workspace is no longer registered.' },
+  });
 });
 describe('buildAutomationDeployment', () => {
   it('captures worktree, project, schedule, and ACP session settings', async () => {
@@ -200,7 +203,52 @@ describe('buildAutomationDeployment', () => {
       error: { type: 'workspace-not-supported' },
     });
   });
-  it('uses the resolved workspace host for repository-instance deployments', async () => {
+  it('refuses publishing when a pinned push remote has been deleted', async () => {
+    mocks.rows.push([
+      {
+        base: JSON.stringify({ baseRemote: 'origin', pushRemote: 'fork' }),
+        shareable: JSON.stringify({}),
+      },
+    ]);
+    mocks.getRepoFacts.mockResolvedValue({
+      remotes: [{ name: 'origin', host: 'github.com', headBranch: 'main', branches: ['main'] }],
+      localBranches: ['main'],
+    });
+
+    await expect(
+      buildAutomationDeployment(dependencies, automationFixture())
+    ).resolves.toMatchObject({
+      success: false,
+      error: {
+        type: 'workspace-not-supported',
+        message: 'Pinned push remote "fork" no longer exists.',
+      },
+    });
+    expect(mocks.resolveWorktreePool).not.toHaveBeenCalled();
+  });
+  it('allows a stale pinned push remote when publishing is off', async () => {
+    mocks.rows.push([
+      {
+        base: JSON.stringify({ baseRemote: 'origin', pushRemote: 'fork' }),
+        shareable: JSON.stringify({}),
+      },
+    ]);
+    mocks.getRepoFacts.mockResolvedValue({
+      remotes: [{ name: 'origin', host: 'github.com', headBranch: 'main', branches: ['main'] }],
+      localBranches: ['main'],
+    });
+    const automation = automationFixture();
+    const git = automation.taskConfig!.workspaceConfig.git;
+    if (git.kind !== 'create-branch') throw new Error('fixture git kind changed');
+    git.pushBranch = false;
+
+    await expect(buildAutomationDeployment(dependencies, automation)).resolves.toMatchObject({
+      success: true,
+      data: { workspace: { baseRemote: 'origin' } },
+    });
+    expect(mocks.resolveWorktreePool).toHaveBeenCalled();
+  });
+  it('runs a reused workspace in its directory on the project host', async () => {
     const remote = hostRef('remote', 'ssh-1');
     const automation = automationFixture();
     automation.taskConfig!.workspaceConfig.workspace = {
@@ -212,12 +260,11 @@ describe('buildAutomationDeployment', () => {
       type: 'ssh',
       path: '/repo',
       connectionId: 'ssh-1',
+      repositoryWorkspaceId: 'repository-workspace',
     });
-    mocks.resolveWorkspace.mockResolvedValue({
-      workspaceId: 'workspace-1',
-      host: remote,
-      path: '/repo/worktree',
-      projectId: 'project-1',
+    mocks.resolveProjectWorkspace.mockResolvedValue({
+      success: true,
+      data: { path: '/repo/worktree' },
     });
     const result = await buildAutomationDeployment(dependencies, automation);
     expect(result).toMatchObject({
@@ -229,6 +276,36 @@ describe('buildAutomationDeployment', () => {
         },
       },
     });
+    expect(mocks.resolveProjectWorkspace).toHaveBeenCalledWith(
+      { id: 'project-1', repositoryWorkspaceId: 'repository-workspace', host: remote },
+      'workspace-1'
+    );
     expect(mocks.resolveWorktreePool).not.toHaveBeenCalled();
+  });
+  it("refuses a reused workspace that is not the project's, saying why", async () => {
+    const automation = automationFixture();
+    automation.taskConfig!.workspaceConfig.workspace = {
+      kind: 'repository-instance',
+      workspaceId: 'workspace-1',
+    };
+    expect(await buildAutomationDeployment(dependencies, automation)).toEqual({
+      success: false,
+      error: {
+        type: 'workspace-not-found',
+        workspaceId: 'workspace-1',
+        message: 'The selected workspace is no longer registered.',
+      },
+    });
+  });
+  it('runs in the project directory when its repository workspace is not registered', async () => {
+    const automation = automationFixture();
+    automation.taskConfig!.workspaceConfig.workspace = {
+      kind: 'repository-instance',
+      workspaceId: 'repository-workspace',
+    };
+    expect(await buildAutomationDeployment(dependencies, automation)).toMatchObject({
+      success: true,
+      data: { workspace: { kind: 'directory', path: repositoryRef } },
+    });
   });
 });
