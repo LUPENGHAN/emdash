@@ -36,6 +36,11 @@ import {
   agentControlEvents,
   agentMessageEvents,
 } from '@core/features/agent-control/node/event-host';
+import {
+  listExternalWorkspaceScopes,
+  resolveExternalWorkspaceScope,
+} from '@core/features/agent-control/node/external-workspace-scope';
+import { registerExternalWorkspaceTools } from '@core/features/agent-control/node/external-workspace-tools';
 import { resolveAgentCaller } from '@core/features/agent-control/node/resolve-caller';
 import type { TaskDelegationService } from '@core/features/agent-control/node/task-delegation-service';
 import type { LaunchMcpServer } from '@core/features/agent-library/api';
@@ -222,6 +227,7 @@ import { createWorkspaceRegistry } from '@core/features/workspaces/api/node/regi
 import { WorkspaceCreations } from '@core/features/workspaces/api/node/registry-verbs';
 import { acquireWorkspaceRuntime } from '@core/features/workspaces/api/node/runtime-access';
 import type { TaskProviderOpts } from '@core/features/workspaces/api/node/workspace-factory';
+import { listProjectWorkspaces } from '@core/features/workspaces/node/operations/list-project-workspaces';
 import { createWorkspaceDeletionSweepKind } from '@core/features/workspaces/node/sweep/workspace-deletion-sweep';
 import { WorkspaceRegistryBackfillService } from '@core/features/workspaces/node/sync/workspace-registry-backfill';
 import { WorkspaceRegistrySyncService } from '@core/features/workspaces/node/sync/workspace-registry-sync-service';
@@ -800,7 +806,11 @@ export async function bootServices(
   };
   const projectImportControllers = new Map<string, AbortController>();
   const taskDelegation: { service?: TaskDelegationService } = {};
+  // Only the authenticated local transport can construct these callers. Never
+  // infer external authority from fields deserialized from IPC or stored tasks.
+  const externalDispatches = new WeakSet<AgentCaller>();
   const assertActiveAgentCaller = async (caller: AgentCaller) => {
+    if (externalDispatches.has(caller)) return;
     const actual = await resolveAgentCaller(
       db,
       async (workspaceId) => (await workspaceIdentity.resolve(workspaceId))?.path ?? null,
@@ -1258,6 +1268,45 @@ export async function bootServices(
       );
     }
     const server = await startAgentControlServer({
+      onExternalError: (error) =>
+        log.warn('External workspace MCP unavailable', { error: String(error) }),
+      external: {
+        directory: join(app.getPath('userData'), 'external-mcp'),
+        registerTools: async (server, session) => {
+          const resolve = async (selectedId = session.selectedId) => {
+            const coordination = coordinationRuntime.service;
+            if (!coordination) throw new Error('Workspace coordination is still starting.');
+            const catalog = await listExternalWorkspaceScopes(db, await coordination.list());
+            const binding = await resolveExternalWorkspaceScope(session.roots, catalog, selectedId);
+            return session.requireSelection && !selectedId ? { ...binding, scope: null } : binding;
+          };
+          await registerExternalWorkspaceTools(server, {
+            sessionId: session.sessionId,
+            clientName: session.client,
+            resolve,
+            select: (id) => session.select(id),
+            requirements: requirementsService,
+            dispatch: async (scope, action) => {
+              if (!scope.taskId) throw new Error('Select a task workspace for this operation.');
+              const caller: AgentCaller = {
+                externalSessionId: session.sessionId,
+                conversationId: `external:${session.sessionId}`,
+                projectId: scope.projectId,
+                taskId: scope.taskId,
+                cwd: scope.path,
+                providerId: session.client,
+                title: `External ${session.client}`,
+              };
+              externalDispatches.add(caller);
+              try {
+                return await agentControl.dispatch(caller, action);
+              } finally {
+                externalDispatches.delete(caller);
+              }
+            },
+          });
+        },
+      },
       secret: Buffer.from(stored),
       version: app.getVersion(),
       resolveCaller: (conversationId) =>
@@ -1851,6 +1900,8 @@ export async function bootServices(
         .limit(1);
       return row ? mapTaskRowToTask(row) : null;
     },
+    listProjectWorkspaces: (projectId) =>
+      listProjectWorkspaces({ db, runtimes, taskSessions: taskSessionManager }, projectId),
     getConversation: async (id) => {
       const row = createConversationRegistry(db).getLive(id);
       if (!row?.taskId || !row.projectId || !row.provider || row.deletionTombstone) return null;

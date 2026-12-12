@@ -1,7 +1,9 @@
 import '@emdash/ui/style.css';
+import '@renderer/index.css';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import {
   newProjectCommand,
   newTaskCommand,
@@ -61,12 +63,8 @@ function dispatchNewProject() {
   dispatchNewShortcut(true);
 }
 
-function openConfirmModal(title: string) {
-  return modalStore.open('confirmActionModal', {
-    title,
-    description: 'Escape routing test modal.',
-    confirmLabel: 'Confirm',
-  });
+function openPromptModal(title: string) {
+  return modalStore.open('promptModal', { initialPrompt: { title, prompt: '' } });
 }
 
 async function flushOpen() {
@@ -109,9 +107,38 @@ describe('Modal Escape routing', () => {
     host.remove();
   });
 
+  it.each(['Allow', 'Cancel'])(
+    'waits for an explicit %s choice on a confirmation',
+    async (choice) => {
+      let result!: ReturnType<typeof modalStore.open>;
+      await act(async () => {
+        result = modalStore.open('confirmActionModal', {
+          title: 'Allow access?',
+          description: 'Choose an action.',
+          confirmLabel: 'Allow',
+        });
+      });
+      await flushOpen();
+      const overlay = page.elementLocator(document.querySelector('[data-slot="dialog-overlay"]')!);
+      await overlay.click({ position: { x: 5, y: 5 } });
+      expect(modalStore.isOpen).toBe(true);
+      await act(async () => dispatchEscape());
+      expect(modalStore.isOpen).toBe(true);
+      const button =
+        choice === 'Allow'
+          ? page.getByTestId('confirm-action-submit')
+          : page.getByRole('button', { name: 'Cancel', exact: true });
+      await button.click();
+      expect(await result).toMatchObject(
+        choice === 'Allow' ? { success: true } : { success: false, error: { reason: 'explicit' } }
+      );
+      expect(modalStore.isOpen).toBe(false);
+    }
+  );
+
   it('closes a freshly opened modal on Escape without a prior click', async () => {
     await act(async () => {
-      void openConfirmModal('Fresh modal');
+      void openPromptModal('Fresh modal');
     });
     await flushOpen();
     expect(modalStore.isOpen).toBe(true);
@@ -138,7 +165,7 @@ describe('Modal Escape routing', () => {
 
     try {
       await act(async () => {
-        void openConfirmModal('Capture origin');
+        void openPromptModal('Capture origin');
       });
       await flushOpen();
 
@@ -172,7 +199,7 @@ describe('Modal Escape routing', () => {
 
     try {
       await act(async () => {
-        void openConfirmModal('Restore window');
+        void openPromptModal('Restore window');
       });
       await flushOpen();
 
@@ -193,7 +220,7 @@ describe('Modal Escape routing', () => {
 
   it('closes a modal on Escape after clicking inside it (control)', async () => {
     await act(async () => {
-      void openConfirmModal('Clicked modal');
+      void openPromptModal('Clicked modal');
     });
     await flushOpen();
 
@@ -212,7 +239,7 @@ describe('Modal Escape routing', () => {
 
   it('ignores Escape while a close guard is active', async () => {
     await act(async () => {
-      void openConfirmModal('Guarded modal');
+      void openPromptModal('Guarded modal');
     });
     await flushOpen();
 
@@ -229,11 +256,11 @@ describe('Modal Escape routing', () => {
 
   it('closes only the top modal of a stack, then the one beneath', async () => {
     await act(async () => {
-      void openConfirmModal('Bottom modal');
+      void openPromptModal('Bottom modal');
     });
     await flushOpen();
     await act(async () => {
-      void openConfirmModal('Top modal');
+      void openPromptModal('Top modal');
     });
     await flushOpen();
     expect(modalStore.stack).toHaveLength(2);
@@ -278,11 +305,11 @@ describe('Modal Escape routing', () => {
 
     try {
       await act(async () => {
-        void openConfirmModal('Bottom navigation modal');
+        void openPromptModal('Bottom navigation modal');
       });
       await flushOpen();
       await act(async () => {
-        void openConfirmModal('Top navigation modal');
+        void openPromptModal('Top navigation modal');
       });
       await flushOpen();
       const [bottomKey, topKey] = modalStore.stack.map((entry) => entry.key);
@@ -322,11 +349,11 @@ describe('Modal Escape routing', () => {
 
     try {
       await act(async () => {
-        void openConfirmModal('Bottom navigation modal');
+        void openPromptModal('Bottom navigation modal');
       });
       await flushOpen();
       await act(async () => {
-        void openConfirmModal('Top navigation modal');
+        void openPromptModal('Top navigation modal');
       });
       await flushOpen();
 

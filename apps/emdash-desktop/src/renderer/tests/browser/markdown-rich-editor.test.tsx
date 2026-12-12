@@ -1,11 +1,14 @@
 import '@emdash/ui/style.css';
 import '@renderer/index.css';
+import { observable, runInAction } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { setMarkdownPreviewTheme } from '@core/features/editor/browser/renderers/markdown-preview-theme';
+import { FileContentPreview } from '@core/features/editor/browser/task-editor/file-content-preview';
+import { FileContentToolbar } from '@core/features/editor/browser/task-editor/file-content-toolbar';
 
 const mocks = vi.hoisted(() => ({
   readImageFile: vi.fn(async () => ({
@@ -109,6 +112,34 @@ describe('Markdown rich editor', () => {
     });
   });
 
+  it('opens independent preview and returns to editable rich text from the toolbar', async () => {
+    const view = observable.box<'rich' | 'preview' | 'source'>('rich');
+    const tab = Object.assign(fakeTab('# Topic\n'), {
+      fileKind: 'markdown' as const,
+      setViewMode: (mode: 'rich' | 'preview' | 'source') => runInAction(() => view.set(mode)),
+    });
+    Object.defineProperty(tab, 'viewMode', { get: () => view.get() });
+    await act(async () =>
+      root.render(
+        <>
+          <FileContentToolbar
+            tab={tab}
+            canToggle
+            importingImages={false}
+            onImportImages={() => {}}
+          />
+          <FileContentPreview tab={tab} />
+        </>
+      )
+    );
+    await act(async () => findButton('预览').click());
+    expect(view.get()).toBe('preview');
+    expect(host.querySelector('[data-testid="safe-preview"]')).not.toBeNull();
+    await act(async () => findButton('富文本').click());
+    expect(host.querySelector('[data-markdown-rich-editor]')).not.toBeNull();
+    expect(mocks.replaceOffsets).not.toHaveBeenCalled();
+  });
+
   it('turns a leading Markdown heading marker into a heading', async () => {
     const source = 'Paragraph.\n';
     await act(async () => root.render(<MarkdownRichSurface tab={fakeTab(source)} />));
@@ -121,6 +152,23 @@ describe('Markdown rich editor', () => {
       expect(lastReplacement()).toBe('# Paragraph.\n');
     });
     expect(host.querySelector('h1')?.textContent).toBe('Paragraph.');
+    expect(host.querySelector('nav[aria-label="大纲"]')?.textContent).toContain('Paragraph.');
+  });
+
+  it('places the editable caret in the second matching heading', async () => {
+    host.style.width = '1100px';
+    await act(async () =>
+      root.render(<MarkdownRichSurface tab={fakeTab('# Topic\n\n## Topic\n')} />)
+    );
+    const links = host.querySelectorAll<HTMLButtonElement>('nav[aria-label="大纲"] li button');
+    expect([...links].map((button) => button.textContent)).toEqual(['Topic', 'Topic']);
+    await act(async () => links[1]!.click());
+    await vi.waitFor(() =>
+      expect(host.querySelector('h2')?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        true
+      )
+    );
+    expect(links[1]!.getAttribute('aria-current')).toBe('location');
   });
 
   it.each([

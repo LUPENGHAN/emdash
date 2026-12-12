@@ -9,6 +9,12 @@ export const GLOBAL_TODO_LIST = ':global-todo';
 export const requirementSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user') }),
   z.object({
+    kind: z.literal('external'),
+    sessionId: z.string(),
+    client: z.string(),
+    scopeId: z.string(),
+  }),
+  z.object({
     kind: z.literal('agent'),
     providerId: z.string(),
     conversationId: z.string(),

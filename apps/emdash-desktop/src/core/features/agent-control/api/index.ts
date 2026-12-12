@@ -14,6 +14,8 @@ import { pendingAgentMessageSchema } from './pending-messages';
 
 /** The conversation an MCP call comes from. */
 export type AgentCaller = {
+  /** Authenticated external dispatch correlation. Never names an Emdash chat. */
+  externalSessionId?: string;
   conversationId: string;
   taskId: string;
   projectId: string;

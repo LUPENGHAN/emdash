@@ -6,6 +6,7 @@ import { deferred } from '@emdash/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentCaller } from '@core/features/agent-control/api';
 import type { DelegationResources } from '@core/features/agent-control/api/node/delegation-resources';
+import type { ProjectWorkspaceRow } from '@core/primitives/workspaces/api';
 import type { Coordinator, TaskResult } from '../api/types';
 import { CoordinatorService } from './coordinator-service';
 import { createSelectionResolver } from './selection-resolver';
@@ -590,6 +591,22 @@ describe('main agent coordination', () => {
     );
   });
 
+  it('routes a task delegated by an external session to its workspace inbox', async () => {
+    const test = setup();
+    const record = await test.service.ensureProject('project');
+    await test.service.registerDelegation(
+      { ...caller(record), externalSessionId: 'session', conversationId: 'external:session' },
+      {
+        id: 'external-task',
+        projectId: 'project',
+        taskConfig: { version: '1', name: 'External task' },
+        workspaceConfig: { version: '2', git: { kind: 'none' }, workspace: { kind: 'new-worktree' } },
+      }
+    );
+    const updated = await test.service.getByTask(record.taskId);
+    expect(updated?.tasks['external-task'].resultRoute).toEqual({ kind: 'workspace' });
+  });
+
   it('applies workspace-only routing to future tasks without rewriting existing routes', async () => {
     const test = setup();
     const record = await test.service.ensureProject('project');
@@ -943,6 +960,68 @@ describe('main agent coordination', () => {
       'other',
       expect.anything()
     );
+  });
+
+  it('persists one validated repository view target per linked project', async () => {
+    const test = setup();
+    const row = (overrides: Partial<ProjectWorkspaceRow>): ProjectWorkspaceRow => ({
+      kind: 'workspace',
+      projectId: 'project',
+      workspaceId: 'workspace-task',
+      path: '/repo/worktrees/task',
+      branch: 'feature/task',
+      tasks: [
+        {
+          taskId: 'task',
+          name: 'Task',
+          status: 'in_progress',
+          updatedAt: new Date(0).toISOString(),
+        },
+      ],
+      usage: null,
+      gitStats: { added: 12, removed: 4, ahead: 0, behind: 0 },
+      pathState: 'measured',
+      canCleanArtifacts: true,
+      canDelete: true,
+      hasActiveSessions: false,
+      pendingRemoval: false,
+      errors: [],
+      ...overrides,
+    });
+    const listProjectWorkspaces = vi.fn(async (projectId: string) => ({
+      scannedAt: new Date(0).toISOString(),
+      projectId,
+      rows: [row({ projectId })],
+      totalBytes: 0,
+      artifactBytes: 0,
+      warnings: [],
+    }));
+    const service = new CoordinatorService({ ...test.deps, listProjectWorkspaces });
+    const record = await service.ensureProject('project');
+    const updated = await service.update(record.id, {
+      repositoryViewTargets: [{ projectId: 'project', workspaceId: 'workspace-task' }],
+    });
+    expect(updated.repositoryViewTargets).toEqual([
+      { projectId: 'project', workspaceId: 'workspace-task' },
+    ]);
+    expect(
+      (await new CoordinatorService(test.deps).getByTask(record.taskId))?.repositoryViewTargets
+    ).toEqual([{ projectId: 'project', workspaceId: 'workspace-task' }]);
+    await expect(
+      service.update(record.id, {
+        repositoryViewTargets: [
+          { projectId: 'project', workspaceId: 'workspace-task' },
+          { projectId: 'project', workspaceId: 'workspace-task' },
+        ],
+      })
+    ).rejects.toThrow('only one view target');
+    await expect(
+      service.update(record.id, {
+        repositoryViewTargets: [{ projectId: 'project', workspaceId: 'missing' }],
+      })
+    ).rejects.toThrow('available repository or task workspace');
+    const unlinked = await service.update(record.id, { projectIds: [] });
+    expect(unlinked.repositoryViewTargets).toEqual([]);
   });
 
   it('upgrades version 1 records and refuses to overwrite future coordination data', async () => {

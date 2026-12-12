@@ -12,6 +12,10 @@ export type ProjectWorkspaceOption = {
   linesAdded: number | null;
   linesDeleted: number | null;
   taskName: string | null;
+  taskId?: string | null;
+  taskStatus?: ProjectWorkspaceRow['tasks'][number]['status'] | null;
+  taskArchivedAt?: string | null;
+  lastActivityAt?: string | null;
   isLive: boolean;
   linkedTaskCount: number;
   disabledReason?: string;
@@ -29,6 +33,10 @@ export function projectWorkspaceOption(row: ProjectWorkspaceRow): ProjectWorkspa
     linesAdded: row.gitStats?.added ?? null,
     linesDeleted: row.gitStats?.removed ?? null,
     taskName: preferredTask?.name ?? null,
+    taskId: preferredTask?.taskId ?? null,
+    taskStatus: preferredTask?.status ?? null,
+    taskArchivedAt: preferredTask?.archivedAt ?? null,
+    lastActivityAt: row.lastActivityAt ?? null,
     isLive: row.hasActiveSessions,
     linkedTaskCount: row.tasks.length,
     ...(disabledReason ? { disabledReason } : {}),

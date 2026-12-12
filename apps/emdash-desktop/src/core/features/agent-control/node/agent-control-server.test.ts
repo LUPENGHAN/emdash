@@ -1,10 +1,15 @@
 import { request } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Requirement } from '@core/features/requirements/api/types';
 import type { AgentControlAction } from '../api';
-import { startAgentControlServer, type AgentControlServer } from './agent-control-server';
+import {
+  startAgentControlServer,
+  type AgentControlServer,
+  type AgentControlServerDeps,
+} from './agent-control-server';
 
 const caller = {
   conversationId: 'conv-1',
@@ -17,6 +22,7 @@ const caller = {
 
 describe('startAgentControlServer', () => {
   let server: AgentControlServer;
+  let deps: AgentControlServerDeps;
   const dispatch = vi.fn(async (_caller: unknown, action: AgentControlAction) => ({
     text: `did ${action.kind}`,
   }));
@@ -49,7 +55,7 @@ describe('startAgentControlServer', () => {
   beforeEach(async () => {
     dispatch.mockClear();
     requirements.add.mockClear();
-    server = await startAgentControlServer({
+    deps = {
       secret: Buffer.from('test-secret'),
       version: '1.0.0',
       preferredPort: 0,
@@ -67,7 +73,8 @@ describe('startAgentControlServer', () => {
       }),
       requirements,
       memory,
-    });
+    };
+    server = await startAgentControlServer(deps);
   });
 
   afterEach(async () => {
@@ -79,6 +86,24 @@ describe('startAgentControlServer', () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(url)));
     return client;
   }
+
+  it('keeps signed conversation tools available when external IPC cannot start', async () => {
+    await server.close();
+    const onExternalError = vi.fn();
+    server = await startAgentControlServer({
+      ...deps,
+      external: { directory: fileURLToPath(import.meta.url), registerTools: vi.fn() },
+      onExternalError,
+    });
+    expect(onExternalError).toHaveBeenCalledTimes(1);
+    const client = await connect(server.urlFor('conv-1'));
+    try {
+      const identity = await client.callTool({ name: 'whoami', arguments: {} });
+      expect(JSON.stringify(identity.content)).toContain('conv-1');
+    } finally {
+      await client.close();
+    }
+  });
 
   it('lists the tools and answers whoami and usage for the signed conversation', async () => {
     const client = await connect(server.urlFor('conv-1'));

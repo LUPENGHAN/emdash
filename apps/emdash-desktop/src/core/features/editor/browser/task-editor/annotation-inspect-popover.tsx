@@ -1,17 +1,12 @@
 import { Button, Popover } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useMemo } from 'react';
-import { removeAnnotation, type MarkdownAnnotation } from './markdown-annotation-store';
-
-const statusLabels: Record<MarkdownAnnotation['status'], string> = {
-  draft: '待提交',
-  sending: '投递中',
-  sent: '已交给 Agent · 等待结果',
-  applied: '已接受到草稿',
-  accepted: '已接受回答',
-  rejected: '已拒绝',
-  conflict: '选区冲突',
-};
+import {
+  annotationDeliveryLabel,
+  removeAnnotation,
+  type MarkdownAnnotation,
+} from './markdown-annotation-store';
+import { useMarkdownAnnotationResults } from './use-markdown-annotation-results';
 
 export const AnnotationInspectPopover = observer(function AnnotationInspectPopover({
   taskId,
@@ -27,6 +22,11 @@ export const AnnotationInspectPopover = observer(function AnnotationInspectPopov
   onOpenPanel?: () => void;
 }) {
   const anchor = useMemo(() => ({ getBoundingClientRect: () => rect }), [rect]);
+  const { results, resultErrors } = useMarkdownAnnotationResults(
+    taskId,
+    annotation.batchId ? [annotation.batchId] : []
+  );
+  const result = results[`${annotation.batchId}:${annotation.id}`];
   return (
     <Popover.Root open modal={false} onOpenChange={(next) => !next && onClose()}>
       <Popover.Content
@@ -40,7 +40,13 @@ export const AnnotationInspectPopover = observer(function AnnotationInspectPopov
           {annotation.anchor.quote}
         </blockquote>
         <p className="mt-2 whitespace-pre-wrap">{annotation.question}</p>
-        <p className="mt-1 text-xs text-foreground-passive">{statusLabels[annotation.status]}</p>
+        <p className="mt-1 text-xs text-foreground-passive">
+          {annotationDeliveryLabel(annotation, Boolean(result))}
+        </p>
+        {result && <p className="mt-2 whitespace-pre-wrap">Agent：{result.summary}</p>}
+        {annotation.batchId && !result && resultErrors[annotation.batchId] && (
+          <p role="alert">结果回写失败：{resultErrors[annotation.batchId]}</p>
+        )}
         <div className="mt-2 flex justify-end gap-2">
           <Button
             type="button"

@@ -86,10 +86,12 @@ it('accepts a complete two-document result only from the target MCP conversation
         arguments: { batch_id: batchId, results: batch },
       });
     expect((await submit(other, results)).isError).toBe(true);
+    expect(await wire.call('readMarkdownAnnotationBatch', query)).not.toHaveProperty('resultError');
     expect((await submit(agent, results.slice(0, 1))).isError).toBe(true);
     expect(await wire.call('readMarkdownAnnotationBatch', query)).toEqual({
       ...registration,
       results: [],
+      resultError: expect.objectContaining({ code: 'annotation_ids_mismatch' }),
     });
     expect((await submit(agent, [...results].reverse())).isError).not.toBe(true);
     await vi.waitFor(() => expect(onEvent).toHaveBeenCalledWith({ batchId }));
@@ -104,6 +106,18 @@ it('accepts a complete two-document result only from the target MCP conversation
     expect(
       await wire.call('readMarkdownAnnotationBatch', { ...query, taskId: 'other-task' })
     ).toBeNull();
+
+    const receipt = { channel: 'acp', phase: 'accepted', updatedAt: 5 };
+    await wire.call('registerMarkdownAnnotationBatch', { ...registration, delivery: receipt });
+    await wire.call('registerMarkdownAnnotationBatch', {
+      ...registration,
+      delivery: { ...receipt, phase: 'sending', updatedAt: 3 },
+    });
+    expect(await wire.call('readMarkdownAnnotationBatch', query)).toEqual({
+      ...registration,
+      results,
+      delivery: receipt,
+    });
 
     if (process.env.EMDASH_TEST_LOCAL_MODEL) {
       const url = new URL(process.env.EMDASH_TEST_LOCAL_MODEL);

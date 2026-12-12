@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { noopLogger, type Logger } from '@emdash/shared/logger';
 import { systemClock, type Clock } from '@emdash/shared/scheduling';
@@ -49,6 +50,8 @@ export type WorkspaceScanSchedulerOptions = {
    */
   isActive: (id: string) => boolean;
   watchIgnore?: readonly string[];
+  /** Filesystem existence seam; injected by scheduler unit tests. */
+  pathExists?: (candidate: string) => boolean;
   clock?: Clock;
   logger?: Logger;
   debounceMs?: number;
@@ -91,6 +94,7 @@ export class WorkspaceScanScheduler {
   private readonly pollIntervalMs: number;
   private readonly contentWatchIgnore: string[];
   private readonly gitMetadataWatch: GitMetadataWatchProfile;
+  private readonly pathExists: (candidate: string) => boolean;
 
   private readonly watches = new Map<string, WatchHandle>();
   private readonly pending = new Map<string, PendingScan>();
@@ -114,6 +118,7 @@ export class WorkspaceScanScheduler {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.contentWatchIgnore = workspaceContentWatchIgnore(options.watchIgnore);
     this.gitMetadataWatch = gitMetadataWatchProfile();
+    this.pathExists = options.pathExists ?? existsSync;
   }
 
   start(): Promise<void> {
@@ -140,7 +145,12 @@ export class WorkspaceScanScheduler {
       if (this.isActive(target.id)) {
         desired.set(workingTreeWatchKey(target.path), { target, gitDir: false });
       }
-      if (target.kind === 'repository') {
+      // A registered repository can remain present after its `.git` metadata has been
+      // removed (for example, when only the working directory skeleton survives). Do not
+      // attach a watcher to a path that is known not to exist: every registry sync would
+      // otherwise create another failed native subscription. The working-tree watch and
+      // polling floor still discover a newly created `.git` and attach this watch later.
+      if (target.kind === 'repository' && this.pathExists(path.join(target.path, '.git'))) {
         desired.set(gitDirWatchKey(target.path), { target, gitDir: true });
       }
     }

@@ -10,7 +10,7 @@ describe('Emdash Live launcher', () => {
     );
     expect(source).toContain('application.activate');
     expect(source).toContain('launchctl(["bootstrap"');
-    expect(source).toContain('launchctl(["kickstart"');
+    expect(source).toContain('launchctl(["kickstart", "-k"');
     expect(source).not.toContain('ProcessInfo.processInfo.arguments');
   });
 

@@ -302,8 +302,13 @@ function RequirementDocument({
             <div className="min-w-0 flex-1">
               <h1 className="truncate text-base text-foreground">{item.title}</h1>
               <p className="mt-1 flex items-center gap-2 text-xs text-foreground-passive">
-                {item.source.kind === 'agent' ? (
-                  <span>from {agentDisplayName(item.source.providerId)}</span>
+                {item.source.kind !== 'user' ? (
+                  <span>
+                    from{' '}
+                    {agentDisplayName(
+                      item.source.kind === 'external' ? item.source.client : item.source.providerId
+                    )}
+                  </span>
                 ) : null}
                 <RelativeTime value={item.createdAt} compact />
               </p>

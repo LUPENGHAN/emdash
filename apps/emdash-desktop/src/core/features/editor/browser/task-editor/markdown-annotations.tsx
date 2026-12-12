@@ -1,26 +1,17 @@
 import { Button, Textarea, toast } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useId, useState } from 'react';
-import { getConversationsForTask } from '@core/features/conversations/api/browser/conversation-selectors';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
+import { AnnotationRecipient, useAnnotationRecipient } from './annotation-recipient';
 import {
+  annotationDeliveryLabel,
   removeAnnotation,
   saveAnnotation,
   useAnnotations,
   type MarkdownAnnotation,
 } from './markdown-annotation-store';
-import { sendAnnotationBatch } from './markdown-annotation-submit';
+import { sendAnnotationBatch, targetAcceptsAnnotation } from './markdown-annotation-submit';
 import { useMarkdownAnnotationResults } from './use-markdown-annotation-results';
-
-const labels: Record<MarkdownAnnotation['status'], string> = {
-  draft: '待提交',
-  sending: '投递中（中断后请先检查目标对话）',
-  sent: '已交给 Agent · 等待结果',
-  applied: '已接受到草稿',
-  accepted: '已接受回答',
-  rejected: '已拒绝',
-  conflict: '选区冲突',
-};
 
 export const MarkdownAnnotations = observer(function MarkdownAnnotations({
   taskId,
@@ -38,21 +29,22 @@ export const MarkdownAnnotations = observer(function MarkdownAnnotations({
   onOpenReview?: () => void;
 }) {
   const annotations = useAnnotations(taskId);
-  const manager = getConversationsForTask(taskId);
-  const conversations = manager ? Array.from(manager.conversations.values()) : [];
+  const { manager, conversations, target, setChoice } = useAnnotationRecipient(taskId);
   const fieldId = useId();
   const [form, setForm] = useState<MarkdownAnnotation | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
-  const [conversationId, setConversationId] = useState('');
   const [busy, setBusy] = useState(false);
-  const { results, error: resultError } = useMarkdownAnnotationResults(
+  const {
+    results,
+    resultErrors,
+    error: resultError,
+  } = useMarkdownAnnotationResults(
     taskId,
     annotations.flatMap((entry) => entry.batchId ?? [])
   );
 
   async function submit() {
     if (!manager || busy) return;
-    const target = manager.conversations.get(conversationId);
     if (!target) return;
     const batch = annotations.filter(
       (entry) => selected.includes(entry.id) && entry.status === 'draft'
@@ -138,24 +130,16 @@ export const MarkdownAnnotations = observer(function MarkdownAnnotations({
       {annotations.length > 0 && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor={`${fieldId}-conversation`}>目标 Agent 对话</label>
-            <select
-              id={`${fieldId}-conversation`}
-              className="rounded border border-border bg-background"
-              value={conversationId}
-              onChange={(event) => setConversationId(event.target.value)}
-            >
-              <option value="">请选择</option>
-              {conversations.map(({ data }) => (
-                <option value={data.id} key={data.id}>
-                  {data.title}
-                </option>
-              ))}
-            </select>
+            <AnnotationRecipient
+              conversations={conversations}
+              target={target}
+              setChoice={setChoice}
+              disabled={busy}
+            />
             <Button
               type="button"
               size="xs"
-              disabled={busy || !conversationId || !selected.length}
+              disabled={busy || !target || !targetAcceptsAnnotation(target) || !selected.length}
               onClick={() => void submit()}
             >
               提交选中标注
@@ -183,13 +167,16 @@ export const MarkdownAnnotations = observer(function MarkdownAnnotations({
                       }
                     />
                     <label htmlFor={`${fieldId}-${entry.id}`}>
-                      {entry.path} · {inReview ? '待审阅' : labels[entry.status]}
+                      {entry.path} · {annotationDeliveryLabel(entry, Boolean(result))}
                     </label>
                   </div>
                   <blockquote className="max-h-16 overflow-auto whitespace-pre-wrap text-foreground-muted">
                     {entry.anchor.quote}
                   </blockquote>
                   <p className="whitespace-pre-wrap">{entry.question}</p>
+                  {entry.batchId && !result && resultErrors[entry.batchId] && (
+                    <p role="alert">结果回写失败：{resultErrors[entry.batchId]}</p>
+                  )}
                   {result && <p className="whitespace-pre-wrap">Agent：{result.summary}</p>}
                   <div className="flex flex-wrap gap-2">
                     {entry.status === 'draft' && (

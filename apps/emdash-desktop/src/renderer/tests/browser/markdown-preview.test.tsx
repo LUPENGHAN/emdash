@@ -5,12 +5,14 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { setMarkdownPreviewTheme } from '@core/features/editor/browser/renderers/markdown-preview-theme';
 import { MarkdownDocumentPreview } from '@core/features/editor/browser/renderers/markdown-renderer';
 import {
   importMarkdownImages,
   isSupportedImageFile,
 } from '@core/features/editor/browser/task-editor/markdown-image-import';
+import { MarkdownSourceOutline } from '@core/features/editor/browser/task-editor/markdown-source-outline';
 import { usePaneScope } from '@core/features/workbench/api/browser/tabs/use-pane-scope';
 import { detectPlatformContext } from '@core/primitives/keybindings/api';
 import { createTabRegistry } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
@@ -145,6 +147,34 @@ describe('Markdown preview and image import', () => {
     expect(localStorage.getItem('emdash.markdown-preview-theme-v2')).toBe('one-dark');
   });
 
+  it('jumps to original source lines for duplicate, setext, and HTML headings', async () => {
+    const requestSelection = vi.fn();
+    const source =
+      '# Topic\r\n\r\n~~~md\r\n# Example\r\n~~~\r\n\r\nTopic\r\n-----\r\n\r\n<h2>HTML</h2>';
+    const tab = {
+      bufferVersion: 1,
+      bufferText: () => source,
+      requestSelection,
+    } as unknown as FileTabResource;
+    await act(async () =>
+      root.render(
+        <div className="@container">
+          <MarkdownSourceOutline tab={tab} />
+        </div>
+      )
+    );
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('nav li button')];
+    expect(buttons.map((button) => button.textContent)).toEqual(['Topic', 'Topic', 'HTML']);
+    for (const [index, line] of [1, 7, 10].entries()) {
+      await act(async () => buttons[index]!.click());
+      expect(requestSelection).toHaveBeenLastCalledWith({
+        lineNumber: line,
+        startColumn: 1,
+        endColumn: 1,
+      });
+    }
+  });
+
   it('uses distinct colors for heading levels and heavier strong text', async () => {
     await renderPreview('# 一级\n\n## 二级\n\n### 三级\n\n正文中的 **重点**');
 
@@ -154,6 +184,19 @@ describe('Markdown preview and image import', () => {
 
     expect(new Set(headingColors).size).toBe(3);
     expect(Number(getComputedStyle(strong!).fontWeight)).toBeGreaterThanOrEqual(700);
+  });
+
+  it('operates the floating outline by keyboard and focuses the selected section', async () => {
+    host.style.width = '400px';
+    await renderPreview('# First\n\n## Second');
+    const open = page.getByRole('button', { name: '显示大纲' });
+    await act(async () => open.click());
+    await expect.element(page.getByRole('button', { name: '隐藏大纲' })).toHaveFocus();
+    await act(async () => userEvent.keyboard('{Escape}'));
+    await expect.element(open).toHaveFocus();
+    await act(async () => userEvent.keyboard('{Enter}'));
+    await act(async () => page.getByRole('button', { name: 'Second' }).click());
+    await expect.element(page.getByRole('heading', { name: 'Second' })).toHaveFocus();
   });
 
   it('finds rendered text from the pane shortcut, jumps to the next match, and clears on Escape', async () => {

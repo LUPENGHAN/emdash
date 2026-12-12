@@ -57,7 +57,7 @@ export const FileContentToolbar = observer(function FileContentToolbar({
         {displayPath}
       </span>
       <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {tab.fileKind === 'markdown' && tab.viewMode === 'rich' ? (
+        {tab.fileKind === 'markdown' && tab.viewMode !== 'source' ? (
           <label className="flex items-center gap-1 text-xs text-foreground-muted">
             <Palette className="size-3.5" aria-hidden="true" />
             <span className="sr-only">Markdown 主题</span>
@@ -97,7 +97,7 @@ export const FileContentToolbar = observer(function FileContentToolbar({
             标注{annotationCount > 0 ? ` ${annotationCount}` : ''}
           </Button>
         ) : null}
-        {tab.fileKind === 'markdown' && !tab.readOnly ? (
+        {tab.fileKind === 'markdown' && tab.viewMode !== 'preview' && !tab.readOnly ? (
           <>
             <input
               ref={inputRef}
@@ -125,20 +125,20 @@ export const FileContentToolbar = observer(function FileContentToolbar({
             multiple={false}
             value={[tab.viewMode]}
             onValueChange={([value]) => {
-              if (value === 'source') tab.setViewMode(value);
+              if (value === 'source' || value === 'preview') tab.setViewMode(value);
               if (tab.fileKind === 'markdown' && value === 'rich') tab.setViewMode(value);
-              if (tab.fileKind !== 'markdown' && value === 'preview') tab.setViewMode(value);
             }}
           >
             <ToggleGroup.Item size="sm" value="source" className="text-xs">
               源码
             </ToggleGroup.Item>
-            <ToggleGroup.Item
-              size="sm"
-              value={tab.fileKind === 'markdown' ? 'rich' : 'preview'}
-              className="text-xs"
-            >
-              {tab.fileKind === 'markdown' ? '富文本' : '预览'}
+            {tab.fileKind === 'markdown' && (
+              <ToggleGroup.Item size="sm" value="rich" className="text-xs">
+                富文本
+              </ToggleGroup.Item>
+            )}
+            <ToggleGroup.Item size="sm" value="preview" className="text-xs">
+              预览
             </ToggleGroup.Item>
           </ToggleGroup.Root>
         )}

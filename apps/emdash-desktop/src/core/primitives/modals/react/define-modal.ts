@@ -18,7 +18,6 @@ export interface ModalDef<
   readonly component: TComponent;
   readonly size?: ModalSize;
   readonly position?: ModalPosition;
-  readonly ignoreOutsidePressAfterWindowBlur?: boolean;
   readonly [modalBrand]?: ModalTypes<TResult>;
 }
 
@@ -27,7 +26,6 @@ export interface DefineModalOptions<TId extends string, TComponent extends Compo
   readonly component: TComponent;
   readonly size?: ModalSize;
   readonly position?: ModalPosition;
-  readonly ignoreOutsidePressAfterWindowBlur?: boolean;
 }
 
 export function defineModal<TResult = void>() {

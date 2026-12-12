@@ -44,6 +44,7 @@ const config: Configuration = {
   // electron-builder removes .d.ts files from node_modules even when unpacked.
   // tsserver reads these standard libraries as runtime data.
   extraResources: [
+    { from: 'resources/external-mcp-bridge.mjs', to: 'external-mcp-bridge.mjs' },
     { from: '../model-gateway/dist/${os}-${arch}', to: 'model-gateway' },
     {
       from: '../model-gateway/dist',

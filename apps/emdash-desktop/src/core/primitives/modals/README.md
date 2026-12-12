@@ -61,7 +61,8 @@ callers awaiting a modal settle when a user cancels it, passively closes it, or 
 Dismissal reasons are `explicit`, `passive`, or `navigation`.
 
 Modals are stacked. Opening another modal keeps the current modal mounted underneath the new one,
-and only the top modal responds to outside presses or close commands. If a completed or dismissed
+and only the top modal handles close commands. Clicking the backdrop leaves it open.
+Action confirmations require an explicit button choice. If a completed or dismissed
 modal opens its successor in the same turn, the store swaps the closing top entry without rendering
 a closed frame.
 

@@ -31,7 +31,6 @@ type RuntimeModalEntry = {
   readonly component: React.ComponentType<any>;
   readonly size?: ModalSize;
   readonly position?: ModalPosition;
-  readonly ignoreOutsidePressAfterWindowBlur?: boolean;
 };
 
 const SIZE_CLASSES: Record<ModalSize, string> = {
@@ -95,7 +94,6 @@ const ModalDialog = observer(function ModalDialog({
 }) {
   const runtimeEntry = modalCatalog.byId(entry.id) as RuntimeModalEntry | undefined;
   const Component = runtimeEntry?.component;
-  const ignoreNextOutsidePressRef = useRef(false);
   const implementation = {
     'modal.close': () => ({
       availability: () =>
@@ -139,39 +137,12 @@ const ModalDialog = observer(function ModalDialog({
     [completeModal, dismissModal, hasActiveCloseGuard, setCloseGuard]
   );
 
-  useEffect(() => {
-    ignoreNextOutsidePressRef.current = false;
-  }, [entry.key]);
-
-  useEffect(() => {
-    const handleWindowBlur = () => {
-      if (isTop && runtimeEntry?.ignoreOutsidePressAfterWindowBlur) {
-        ignoreNextOutsidePressRef.current = true;
-      }
-    };
-
-    window.addEventListener('blur', handleWindowBlur);
-    return () => window.removeEventListener('blur', handleWindowBlur);
-  }, [isTop, runtimeEntry?.ignoreOutsidePressAfterWindowBlur]);
-
   const handleOpenChange = (
     open: boolean,
     eventDetails: DialogPrimitive.Root.ChangeEventDetails
   ) => {
     if (!isTop || open || entry.closing) return;
     if (eventDetails.reason === 'escape-key') return;
-    const isOutsidePress = eventDetails.reason === 'outside-press';
-    if (
-      isOutsidePress &&
-      runtimeEntry?.ignoreOutsidePressAfterWindowBlur &&
-      ignoreNextOutsidePressRef.current
-    ) {
-      ignoreNextOutsidePressRef.current = false;
-      return;
-    }
-
-    if (entry.closeGuardActive && isOutsidePress) return;
-    ignoreNextOutsidePressRef.current = false;
     modalStore.dismissEntry(entry.key, 'passive');
   };
 
@@ -201,6 +172,7 @@ const ModalDialog = observer(function ModalDialog({
 
   return (
     <Dialog.Root
+      disablePointerDismissal
       open={!entry.closing}
       onOpenChange={handleOpenChange}
       onOpenChangeComplete={handleOpenChangeComplete}
@@ -213,11 +185,6 @@ const ModalDialog = observer(function ModalDialog({
           initialFocus={initialFocus}
           data-slot="dialog-content"
           style={popupStyle}
-          onPointerDownCapture={() => {
-            if (runtimeEntry.ignoreOutsidePressAfterWindowBlur) {
-              ignoreNextOutsidePressRef.current = false;
-            }
-          }}
           className={cn(
             'surface-elevated fixed left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-(--em-surface) text-sm ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
             POSITION_CLASSES[runtimeEntry.position ?? 'center'],

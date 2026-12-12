@@ -53,6 +53,7 @@ import {
 import type { PromptLibraryService } from '@core/features/library/node/prompt-library-service';
 import { createPromptLibraryWireController } from '@core/features/library/node/wire-controller';
 import { createMachinesWireController } from '@core/features/machines/node/wire-controller';
+import type { ExternalClientInstaller } from '@core/features/mcp/node/external-client-installer';
 import { createMcpWireController } from '@core/features/mcp/node/wire-controller';
 import type { MemoryService } from '@core/features/memory/node/memory-service';
 import { createMemoryWireController } from '@core/features/memory/node/wire-controller';
@@ -194,6 +195,7 @@ export type DesktopControllerContext = {
   readonly providerSettings: ProviderOverrideSettings;
   readonly effectiveAgentConfig: EffectiveAgentConfig;
   readonly priceCatalog: () => Promise<PriceCatalog>;
+  readonly externalClients: ExternalClientInstaller;
   readonly modelProviderKeys: ModelProviderKeys;
   /** Native JSON file pickers; undefined when the user cancels. */
   readonly jsonFileDialogs: {
@@ -410,7 +412,8 @@ export const desktopNodeControllers = {
       }),
   },
   mcp: {
-    create: ({ runtimes }) => createMcpWireController({ runtimes }),
+    create: ({ runtimes, externalClients }) =>
+      createMcpWireController({ runtimes, externalClients }),
   },
   skills: {
     create: ({ runtimes }) => createSkillsWireController({ runtimes }),

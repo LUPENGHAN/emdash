@@ -70,7 +70,7 @@ export function ConfirmationDialog({
   const hasBody = description != null || children != null;
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={(_open, details) => details.cancel()}>
       <Dialog.Content size={size}>
         <Dialog.Header showCloseButton={false}>
           <Dialog.Title>{title}</Dialog.Title>

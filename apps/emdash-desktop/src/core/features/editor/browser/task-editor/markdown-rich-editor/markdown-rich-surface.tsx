@@ -29,6 +29,7 @@ import {
 } from 'react';
 import { resolveWorkspaceResourcePath } from '@core/features/editor/api/browser/renderers/workspace-resource-path';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
+import { MarkdownOutlinePanel } from '@core/features/editor/browser/renderers/markdown-outline-panel';
 import { useMarkdownPreviewTheme } from '@core/features/editor/browser/renderers/markdown-preview-theme';
 import { MarkdownEditorRenderer } from '@core/features/editor/browser/renderers/markdown-renderer';
 import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
@@ -335,12 +336,48 @@ function MarkdownRichEditor({
     <div className="flex h-full min-h-0 flex-col bg-(--em-surface)">
       <MarkdownFormattingToolbar editor={editor} />
       {document.frontMatter ? <FrontMatterBanner content={document.frontMatter} /> : null}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <MarkdownRichFileContext.Provider value={tab.path}>
-          <EditorContent editor={editor} />
-        </MarkdownRichFileContext.Provider>
+      <div className="@container relative flex min-h-0 flex-1">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+          <MarkdownRichFileContext.Provider value={tab.path}>
+            <EditorContent editor={editor} />
+          </MarkdownRichFileContext.Provider>
+        </div>
+        <RichTextOutline editor={editor} />
       </div>
     </div>
+  );
+}
+
+function RichTextOutline({ editor }: { editor: Editor }) {
+  const { doc, cursor } = useEditorState({
+    editor,
+    selector: ({ editor: current }) => ({
+      doc: current.state.doc,
+      cursor: current.state.selection.head,
+    }),
+    equalityFn: (a, b) => !!b && a.doc === b.doc && a.cursor === b.cursor,
+  });
+  const headings = useMemo(() => {
+    const entries: { id: string; depth: number; text: string; position: number }[] = [];
+    doc.descendants((node, pos) => {
+      if (node.type.name !== 'heading') return !node.isTextblock;
+      const depth = Number(node.attrs.level);
+      const text = node.textContent.trim();
+      if (depth <= 3 && text) entries.push({ id: String(pos), depth, text, position: pos + 1 });
+      return false;
+    });
+    return entries;
+  }, [doc]);
+  return (
+    <MarkdownOutlinePanel
+      headings={headings}
+      activeId={headings.filter((heading) => heading.position <= cursor).at(-1)?.id ?? null}
+      onSelect={(id) => {
+        const heading = headings.find((entry) => entry.id === id);
+        if (heading)
+          editor.chain().focus().setTextSelection(heading.position).scrollIntoView().run();
+      }}
+    />
   );
 }
 

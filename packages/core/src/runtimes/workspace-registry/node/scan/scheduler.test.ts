@@ -152,6 +152,7 @@ function createHarness(
     pollIntervalMs?: number;
     active?: Set<string>;
     block?: () => Promise<void>;
+    pathExists?: (candidate: string) => boolean;
   } = {}
 ): Harness {
   const watcher = new FakeWatchService();
@@ -170,6 +171,7 @@ function createHarness(
     debounceMs: options.debounceMs ?? 20,
     activeDebounceMs: options.activeDebounceMs ?? options.debounceMs ?? 20,
     pollIntervalMs: options.pollIntervalMs ?? 60 * 60_000,
+    pathExists: options.pathExists ?? (() => true),
   });
   void scheduler.start();
   return { watcher, requests, scheduler };
@@ -187,6 +189,7 @@ describe('WorkspaceScanScheduler', () => {
       isActive: () => true,
       watchIgnore: ['**/dist/**'],
       pollIntervalMs: 60 * 60_000,
+      pathExists: () => true,
     });
 
     try {
@@ -225,6 +228,7 @@ describe('WorkspaceScanScheduler', () => {
       listTargets: () => [repo],
       isActive: () => true,
       pollIntervalMs: 60 * 60_000,
+      pathExists: () => true,
     });
 
     try {
@@ -268,6 +272,30 @@ describe('WorkspaceScanScheduler', () => {
       await eventually(() => {
         expect(requests).toEqual([{ kind: 'workspace', id: 'dir-1', mode: 'full' }]);
       });
+    } finally {
+      await scheduler.dispose();
+    }
+  });
+
+  it('does not retry a Git metadata watch while the repository .git path is missing', async () => {
+    const repo = repoTarget('repo-1', '/repos/main');
+    const gitDir = path.join(repo.path, '.git');
+    let gitDirExists = false;
+    const { watcher, scheduler } = createHarness([repo], {
+      pathExists: (candidate) => candidate !== gitDir || gitDirExists,
+    });
+
+    try {
+      expect(watcher.roots.has(repo.path)).toBe(true);
+      expect(watcher.watchCount(gitDir)).toBe(0);
+
+      scheduler.syncWatches();
+      scheduler.syncWatches();
+      expect(watcher.watchCount(gitDir)).toBe(0);
+
+      gitDirExists = true;
+      scheduler.syncWatches();
+      expect(watcher.watchCount(gitDir)).toBe(1);
     } finally {
       await scheduler.dispose();
     }

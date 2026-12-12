@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { useModalController } from '@core/manifests/browser/modal-api';
 import { ConfirmButton } from '@core/primitives/keybindings/browser/confirm-button';
 import { defineModal } from '@core/primitives/modals/react';
+import { useCloseGuard } from '@core/primitives/modals/react/use-close-guard';
 
 export type ConfirmActionDialogArgs = {
   title: string;
@@ -25,6 +26,7 @@ export function ConfirmActionDialog({
   checkbox,
 }: ConfirmActionDialogArgs) {
   const controller = useModalController('confirmActionModal');
+  useCloseGuard(true);
   const [checked, setChecked] = useState(checkbox?.defaultChecked ?? false);
 
   return (

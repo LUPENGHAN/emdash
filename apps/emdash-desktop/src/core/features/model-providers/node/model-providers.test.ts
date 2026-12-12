@@ -572,6 +572,12 @@ describe('Codex reasoning settings', () => {
         ...provider,
         codexReasoningByModel: { a: { levels: ['ultra'], default: 'ultra' } },
       }).success
+    ).toBe(true);
+    expect(
+      modelProviderSchema.safeParse({
+        ...provider,
+        codexReasoningByModel: { a: { levels: ['unknown'], default: 'unknown' } },
+      }).success
     ).toBe(false);
   });
 });

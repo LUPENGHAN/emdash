@@ -72,8 +72,19 @@ describe('default agent effort', () => {
     });
   });
 
+  it.each(['max', 'ultra'])(
+    'launches saved Codex effort %s on official login and resume',
+    async (effort) => {
+      const launch = await resolver({ effort })('codex');
+      expect(JSON.parse(launch!.env!.CODEX_CONFIG).model_reasoning_effort).toBe(effort);
+      const frozen = sourceOverrideOf({ effort: 'low', options: { effort } });
+      const resumed = await resolver({ effort: 'low' })('codex', frozen);
+      expect(resumed?.extraArgs).toContain(`-c model_reasoning_effort=${effort}`);
+    }
+  );
+
   it('rejects unsupported effort and disabled reasoning rather than ignoring them', () => {
-    expect(() => withAgentEffort('codex', { effort: 'max' })).toThrow('does not support');
+    expect(() => withAgentEffort('codex', { effort: 'invalid' })).toThrow('does not support');
     expect(() =>
       withAgentEffort(
         'claude',

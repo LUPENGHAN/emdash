@@ -19,6 +19,7 @@ export const CODEX_REASONING_EFFORTS = [
   'high',
   'xhigh',
   'max',
+  'ultra',
 ] as const;
 export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORTS)[number];
 export const DEFAULT_CODEX_REASONING = {

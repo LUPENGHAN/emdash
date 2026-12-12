@@ -81,7 +81,12 @@ if launchctl(["print", serviceTarget]) != 0 {
   _ = launchctl(["bootstrap", launchDomain, launchAgentPlist])
 }
 
-_ = launchctl(["kickstart", serviceTarget])
+// The LaunchAgent can remain loaded while its supervisor is wedged in a stale
+// restarting state (for example after the Electron child was killed). A plain
+// kickstart is a no-op for an already-running job, so the launcher would wait
+// 30 seconds and report a timeout forever. The app-running check above protects
+// a healthy instance; when no app is visible, force the service to recover.
+_ = launchctl(["kickstart", "-k", serviceTarget])
 
 let deadline = Date().addingTimeInterval(30)
 while Date() < deadline {

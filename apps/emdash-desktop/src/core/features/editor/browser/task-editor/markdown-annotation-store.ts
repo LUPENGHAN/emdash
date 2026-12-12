@@ -20,7 +20,45 @@ export type MarkdownAnnotation = {
   order: number;
   batchId?: string;
   status: AnnotationStatus;
+  delivery?: {
+    conversationId: string;
+    title: string;
+    channel: 'acp' | 'pty';
+    fingerprint: string;
+    phase: 'sending' | 'accepted' | 'queued' | 'written' | 'rejected' | 'unknown';
+    updatedAt: number;
+    code?: string;
+    reason?: string;
+  };
 };
+
+const statusLabels: Record<AnnotationStatus, string> = {
+  draft: '待提交',
+  sending: '投递状态未知，请核对目标对话',
+  sent: '投递状态未知，请核对目标对话',
+  applied: '已接受到草稿',
+  accepted: '已接受回答',
+  rejected: '已拒绝',
+  conflict: '选区冲突',
+};
+
+export function annotationDeliveryLabel(entry: MarkdownAnnotation, hasResult = false): string {
+  const delivery = entry.delivery;
+  const awaiting = entry.status === 'sending' || entry.status === 'sent';
+  const status = awaiting && hasResult ? '待审阅' : statusLabels[entry.status];
+  if (!delivery) return status;
+  const recipient = `${delivery.title} (${delivery.conversationId.slice(0, 8)})`;
+  if ((!awaiting && entry.status !== 'draft') || hasResult) return `${recipient} · ${status}`;
+  const phases = {
+    sending: '投递中，中断后请核对目标对话',
+    accepted: '已接收，等待 Agent 回应',
+    queued: '已排队，等待 Agent 回应',
+    written: '已写入终端，等待 Agent 回应',
+    rejected: '未送达，可重试',
+    unknown: '投递状态未知，请核对目标对话',
+  };
+  return [recipient, phases[delivery.phase], delivery.reason].filter(Boolean).join(' · ');
+}
 
 const changed = 'emdash:markdown-annotations';
 

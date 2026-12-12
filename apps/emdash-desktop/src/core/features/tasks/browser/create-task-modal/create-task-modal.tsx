@@ -222,5 +222,4 @@ export const CreateTaskModal = observer(function CreateTaskModal({
 export const taskModal = defineModal<void>()({
   id: 'taskModal',
   component: CreateTaskModal,
-  ignoreOutsidePressAfterWindowBlur: true,
 });

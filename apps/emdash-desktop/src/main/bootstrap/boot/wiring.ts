@@ -1,5 +1,9 @@
-import { shell } from 'electron';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { app, shell } from 'electron';
 import type { EmdashAccountService } from '@core/features/account/node/services/emdash-account-service';
+import { listExternalWorkspaceScopes } from '@core/features/agent-control/node/external-workspace-scope';
+import { ExternalClientInstaller } from '@core/features/mcp/node/external-client-installer';
 import { provisionWorkspaceErrorToWorkspaceError } from '@core/features/workspaces/node/wire-controller';
 import type { DesktopControllerContext } from '@core/manifests/node/controllers';
 import { appOperations } from '@main/core/app/controller';
@@ -143,6 +147,18 @@ export function createDesktopWireOptions(
     taskPullRequests: services.taskPullRequests,
     effectiveAgentConfig: services.effectiveAgentConfig,
     priceCatalog: services.priceCatalog,
+    externalClients: new ExternalClientInstaller({
+      directory: join(app.getPath('userData'), 'external-mcp'),
+      command: process.execPath,
+      bridge: join(
+        app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'),
+        'external-mcp-bridge.mjs'
+      ),
+      home: homedir(),
+      env: process.env,
+      listScopes: async () =>
+        listExternalWorkspaceScopes(database.db, await services.coordination.list()),
+    }),
     modelProviderKeys: services.modelProviderKeys,
     jsonFileDialogs: {
       pickSavePath: (input) => appService.pickJsonSavePath(input),

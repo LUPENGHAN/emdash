@@ -42,7 +42,12 @@ export const PaneProvider = observer(function PaneProvider({
           ref={attachRef}
           tabIndex={-1}
           className="h-full min-w-0 outline-none"
-          onPointerDownCapture={(event) => event.currentTarget.focus({ preventScroll: true })}
+          onPointerDownCapture={(event) => {
+            // React portals bubble through this pane even when the click is in an overlay.
+            if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+              event.currentTarget.focus({ preventScroll: true });
+            }
+          }}
         >
           {children}
         </div>

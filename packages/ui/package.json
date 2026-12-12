@@ -128,8 +128,11 @@
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
     "shiki": "^4.2.0",
-    "sonner": "^2.0.7"
+    "sonner": "^2.0.7",
+    "unified": "^11.0.5"
   },
   "devDependencies": {
     "@storybook/addon-docs": "^10.6.7",

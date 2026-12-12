@@ -75,9 +75,15 @@ export class RequirementsService implements RequirementsOperations {
         updatedAt: now,
       });
       const event: RequirementsEvent =
-        source.kind === 'agent'
-          ? { projectId, addedByAgent: { title: item.title, providerId: source.providerId } }
-          : { projectId };
+        source.kind === 'user'
+          ? { projectId }
+          : {
+              projectId,
+              addedByAgent: {
+                title: item.title,
+                providerId: source.kind === 'external' ? source.client : source.providerId,
+              },
+            };
       return { next: { ...list, items: [...list.items, item] }, result: item, event };
     });
   }

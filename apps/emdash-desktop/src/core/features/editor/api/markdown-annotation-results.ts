@@ -17,13 +17,24 @@ export const markdownAnnotationResult = z.object({
 });
 
 export const markdownAnnotationBatchSize = 20;
+const deliveryReceipt = z.object({
+  channel: z.enum(['acp', 'pty']),
+  phase: z.enum(['sending', 'accepted', 'queued', 'written', 'rejected', 'unknown']),
+  updatedAt: z.number(),
+  code: z.string().optional(),
+});
 export const markdownAnnotationBatchInput = z.object({
   batchId: z.uuid(),
   taskId: z.string().min(1),
   conversationId: z.string().min(1),
+  fingerprint: z.string().length(64).optional(),
+  delivery: deliveryReceipt.optional(),
   annotationIds: z.array(z.uuid()).min(1).max(markdownAnnotationBatchSize),
 });
 export const markdownAnnotationBatch = markdownAnnotationBatchInput.extend({
+  resultError: z
+    .object({ code: z.string(), message: z.string(), updatedAt: z.number() })
+    .optional(),
   results: z.array(markdownAnnotationResult).max(markdownAnnotationBatchSize),
 });
 

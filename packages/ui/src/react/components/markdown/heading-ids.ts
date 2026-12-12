@@ -2,6 +2,7 @@ export interface MarkdownHeading {
   depth: number;
   text: string;
   id: string;
+  sourceLine?: number;
 }
 
 export interface RehypeHeadingIdsOptions {
@@ -12,6 +13,7 @@ export interface RehypeHeadingIdsOptions {
 
 interface HastNode {
   type: string;
+  position?: { start: { line: number } };
   tagName?: string;
   value?: string;
   properties?: Record<string, unknown>;
@@ -28,22 +30,33 @@ const HEADING_TAG = /^h([1-6])$/;
  */
 export function rehypeHeadingIds({ prefix, onHeadings }: RehypeHeadingIdsOptions) {
   return (tree: HastNode) => {
-    const slug = createHeadingSlugger();
-    const headings: MarkdownHeading[] = [];
-    const visit = (node: HastNode) => {
-      const match = node.type === 'element' ? HEADING_TAG.exec(node.tagName ?? '') : null;
-      if (match) {
-        const text = textContent(node).replace(/\s+/g, ' ').trim();
-        const id = `${prefix}${slug(text)}`;
-        node.properties = { ...node.properties, id };
-        if (text) headings.push({ depth: Number(match[1]), text, id });
-        return;
-      }
-      for (const child of node.children ?? []) visit(child);
-    };
-    visit(tree);
+    const headings = assignHeadingIds(tree, prefix);
     onHeadings?.(headings);
   };
+}
+
+export function assignHeadingIds(tree: HastNode, prefix: string): MarkdownHeading[] {
+  const slug = createHeadingSlugger();
+  const headings: MarkdownHeading[] = [];
+  const visit = (node: HastNode) => {
+    const match = node.type === 'element' ? HEADING_TAG.exec(node.tagName ?? '') : null;
+    if (match) {
+      const text = textContent(node).replace(/\s+/g, ' ').trim();
+      const id = `${prefix}${slug(text)}`;
+      node.properties = { ...node.properties, id };
+      if (text)
+        headings.push({
+          depth: Number(match[1]),
+          text,
+          id,
+          sourceLine: node.position?.start.line,
+        });
+      return;
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  return headings;
 }
 
 function textContent(node: HastNode): string {

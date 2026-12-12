@@ -10,13 +10,18 @@ import {
   type McpRuntimeBroker,
   type McpRuntimeResolveError as RuntimeResolveError,
 } from '../api/runtime-adapter';
+import type { ExternalClientInstaller } from './external-client-installer';
 
 export type CreateMcpWireControllerOptions = Readonly<{
   runtimes: McpRuntimeBroker;
+  externalClients: Pick<ExternalClientInstaller, 'list' | 'install' | 'revoke'>;
 }>;
 
 export function createMcpWireController(options: CreateMcpWireControllerOptions): Controller {
   return createController(mcpContract, {
+    externalClients: () => options.externalClients.list(),
+    installExternalClient: (client) => options.externalClients.install(client),
+    revokeExternalClient: (client) => options.externalClients.revoke(client),
     servers: createServersModelProvider(options.runtimes),
     saveServer: (input, meta) =>
       withAgentConfigResult(options.runtimes, input.host, (client) =>

@@ -3,13 +3,14 @@ import type { ConversationManagerStore } from './conversation-manager';
 import { sendToConversation } from './send-to-conversation';
 
 const seam = vi.hoisted(() => ({
+  attach: vi.fn(),
   sendPrompt: vi.fn(),
   sendInput: vi.fn(),
 }));
 
 vi.mock('./client', () => ({
   getConversationsClient: async () => ({
-    acp: { sendPrompt: seam.sendPrompt },
+    acp: { attach: seam.attach, sendPrompt: seam.sendPrompt },
     tui: { sendInput: seam.sendInput },
   }),
 }));
@@ -35,6 +36,7 @@ function conversation(type: 'acp' | 'pty') {
 
 describe('sendToConversation', () => {
   beforeEach(() => {
+    seam.attach.mockReset().mockResolvedValue({ success: true, data: { sessionId: 'existing' } });
     seam.sendPrompt.mockReset();
     seam.sendInput.mockReset();
   });
@@ -61,19 +63,65 @@ describe('sendToConversation', () => {
 
     await expect(
       sendToConversation(targetManager, conversation('pty'), 'Review this')
-    ).rejects.toThrow('The terminal did not accept the message');
+    ).rejects.toMatchObject({ code: 'transport-error', certainty: 'rejected' });
     expect(targetManager.hydrateConversation).not.toHaveBeenCalled();
   });
 
-  it('hydrates and retries an ACP conversation whose session is missing', async () => {
-    const targetManager = manager();
-    seam.sendPrompt
-      .mockResolvedValueOnce({ success: false, error: { type: 'session_not_found' } })
-      .mockResolvedValueOnce({ success: true, data: undefined });
+  it.each([false, true])('attaches the intended chat and reports queued=%s', async (queued) => {
+    seam.sendPrompt.mockResolvedValue({ success: true, data: { queued } });
+    const promptId = crypto.randomUUID();
+    const target = conversation('acp');
 
-    await sendToConversation(targetManager, conversation('acp'), 'Review this');
-
-    expect(targetManager.hydrateConversation).toHaveBeenCalledWith('conversation-1');
-    expect(seam.sendPrompt).toHaveBeenCalledTimes(2);
+    await expect(sendToConversation(manager(), target, 'Review this', promptId)).resolves.toBe(
+      queued ? 'queued' : 'accepted'
+    );
+    expect(seam.attach).toHaveBeenCalledWith({ conversationId: target.id });
+    expect(seam.attach.mock.invocationCallOrder[0]).toBeLessThan(
+      seam.sendPrompt.mock.invocationCallOrder[0]!
+    );
+    expect(seam.sendPrompt).toHaveBeenCalledWith(
+      {
+        conversationId: target.id,
+        promptId,
+        placement: 'queue',
+        prompt: { text: 'Review this' },
+      },
+      { timeoutMs: 0 }
+    );
   });
+
+  it('preserves an unavailable saved chat and reports its refusal', async () => {
+    seam.sendPrompt.mockResolvedValue({ success: false, error: { type: 'session_not_found' } });
+    await expect(
+      sendToConversation(manager(), conversation('acp'), 'Review this')
+    ).rejects.toMatchObject({ code: 'session_not_found', certainty: 'rejected' });
+    expect(seam.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes a lost acknowledgement from failure to connect', async () => {
+    seam.attach.mockRejectedValueOnce(new Error('disconnected'));
+    await expect(
+      sendToConversation(manager(), conversation('acp'), 'Review this')
+    ).rejects.toMatchObject({ code: 'connection_failed', certainty: 'rejected' });
+    expect(seam.sendPrompt).not.toHaveBeenCalled();
+    seam.sendPrompt.mockRejectedValue(new Error('disconnected'));
+    await expect(
+      sendToConversation(manager(), conversation('acp'), 'Review this')
+    ).rejects.toMatchObject({ code: 'receipt_unavailable', certainty: 'unknown' });
+    expect(seam.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['codex', 'opencode'] as const)(
+    'submits multiline text as one %s terminal prompt',
+    async (providerId) => {
+      seam.sendInput.mockResolvedValue({ success: true, data: undefined });
+      await expect(
+        sendToConversation(manager(), { ...conversation('pty'), providerId }, 'line 1\nline 2')
+      ).resolves.toBe('written');
+      expect(seam.sendInput).toHaveBeenCalledExactlyOnceWith({
+        conversationId: 'conversation-1',
+        data: '\x1b[200~line 1\nline 2\x1b[201~\r',
+      });
+    }
+  );
 });

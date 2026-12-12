@@ -59,10 +59,23 @@ export function registerMarkdownAnnotationBatch(db: AppDb, input: Registration):
     if (existing) {
       if (
         existing.taskId !== input.taskId ||
+        (existing.fingerprint !== undefined && existing.fingerprint !== input.fingerprint) ||
         existing.conversationId !== input.conversationId ||
         JSON.stringify(existing.annotationIds) !== JSON.stringify(input.annotationIds)
       )
         throw new Error('标注批次已登记，不能更改收件人或内容。');
+      if (
+        input.delivery &&
+        (!existing.delivery || input.delivery.updatedAt >= existing.delivery.updatedAt)
+      ) {
+        tx.update(kv)
+          .set({
+            value: JSON.stringify({ ...existing, delivery: input.delivery }),
+            updatedAt: Date.now(),
+          })
+          .where(eq(kv.key, key(input.batchId)))
+          .run();
+      }
       return;
     }
     const batch: Batch = { ...input, results: [] };
@@ -88,7 +101,7 @@ export function submitMarkdownAnnotationResults(
   batchId: string,
   results: MarkdownAnnotationResult[]
 ): void {
-  const changed = db.transaction((tx) => {
+  const outcome = db.transaction((tx) => {
     const batch = decodeBatch(
       tx
         .select({ value: kv.value })
@@ -98,18 +111,33 @@ export function submitMarkdownAnnotationResults(
     );
     if (!batch || batch.taskId !== caller.taskId || batch.conversationId !== caller.conversationId)
       throw new Error('该标注批次未投递给当前对话。');
+    function rejectResult(code: string, message: string) {
+      if (!batch!.results.length) {
+        const now = Date.now();
+        const resultError = { code, message, updatedAt: now };
+        tx.update(kv)
+          .set({ value: JSON.stringify({ ...batch, resultError }), updatedAt: now })
+          .where(eq(kv.key, key(batchId)))
+          .run();
+      }
+      return message;
+    }
     const relatedCount = results.reduce(
       (total, result) => total + (result.related_edits?.length ?? 0),
       0
     );
-    if (relatedCount > 50) throw new Error('关联修改超过 50 条，请减少后重试。');
+    if (relatedCount > 50)
+      return rejectResult('related_edits_limit', '关联修改超过 50 条，请减少后重试。');
     const byId = new Map(results.map((result) => [result.id, result]));
     if (
       byId.size !== results.length ||
       byId.size !== batch.annotationIds.length ||
       !batch.annotationIds.every((id) => byId.has(id))
     )
-      throw new Error('请为批次中的每条标注提交一条结果，且不要包含其他标注。');
+      return rejectResult(
+        'annotation_ids_mismatch',
+        '请为批次中的每条标注提交一条结果，且不要包含其他标注。'
+      );
     const ordered = batch.annotationIds.map((id) => byId.get(id)!);
     if (batch.results.length) {
       if (JSON.stringify(batch.results) !== JSON.stringify(ordered))
@@ -117,10 +145,14 @@ export function submitMarkdownAnnotationResults(
       return false;
     }
     tx.update(kv)
-      .set({ value: JSON.stringify({ ...batch, results: ordered }), updatedAt: Date.now() })
+      .set({
+        value: JSON.stringify({ ...batch, resultError: undefined, results: ordered }),
+        updatedAt: Date.now(),
+      })
       .where(eq(kv.key, key(batchId)))
       .run();
     return true;
   });
-  if (changed) markdownAnnotationEvents.emit(caller.taskId, { batchId });
+  if (outcome) markdownAnnotationEvents.emit(caller.taskId, { batchId });
+  if (typeof outcome === 'string') throw new Error(outcome);
 }

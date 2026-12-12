@@ -44,11 +44,11 @@ export const AnnotationSelectionLayer = observer(function AnnotationSelectionLay
 }) {
   const { onSelectionChange } = useEditorContext();
   const [pending, setPending] = useState<PendingSelection | null>(null);
-  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<PendingSelection | null>(null);
 
   useEffect(() => {
     setPending(null);
-    setOpen(false);
+    setEditing(null);
   }, [tab.path, tab.viewMode]);
 
   useEffect(() => {
@@ -142,21 +142,21 @@ export const AnnotationSelectionLayer = observer(function AnnotationSelectionLay
   }, [previewRoot, tab, tab.viewMode]);
 
   const close = () => {
-    setOpen(false);
+    setEditing(null);
     setPending(null);
   };
 
   return (
     <>
-      {pending && !open ? (
-        <SelectionTrigger rect={pending.rect} onClick={() => setOpen(true)} />
+      {pending && !editing ? (
+        <SelectionTrigger rect={pending.rect} onClick={() => setEditing(pending)} />
       ) : null}
-      {pending && open ? (
+      {editing ? (
         <AnnotationPopover
           taskId={taskId}
           tab={tab}
           sshConnectionId={sshConnectionId}
-          selection={pending}
+          selection={editing}
           onClose={close}
         />
       ) : null}

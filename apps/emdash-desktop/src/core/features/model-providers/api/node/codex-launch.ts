@@ -101,7 +101,8 @@ const EFFORT_DESCRIPTIONS: Record<CodexReasoningEffort, string> = {
   medium: 'Balances speed and reasoning depth for everyday tasks',
   high: 'Greater reasoning depth for complex problems',
   xhigh: 'Extra reasoning depth for the hardest problems',
-  max: 'The most reasoning the model offers',
+  max: 'More reasoning for demanding problems',
+  ultra: 'Extended reasoning for the hardest problems',
 };
 
 /** Codex's metadata for a model id, or for the id after a `vendor/` prefix. */

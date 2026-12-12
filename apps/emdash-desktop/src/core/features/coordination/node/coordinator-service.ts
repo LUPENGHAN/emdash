@@ -11,6 +11,10 @@ import type {
   TaskDeletePreflightItem,
 } from '@core/primitives/tasks/api';
 import {
+  projectWorkspaceOpenInTaskDisabledReason,
+  type ProjectWorkspacesResult,
+} from '@core/primitives/workspaces/api';
+import {
   canTransitionOptimizationRun,
   requiresOptimizationConfirmation,
   type LivePromotion,
@@ -31,6 +35,7 @@ import {
   type TaskResult,
   type ResolvedAgentSelection,
   type ProjectAccess,
+  type RepositoryViewTarget,
   type ResultRoutingPolicy,
   type TakeoverPreview,
   type CoordinatorDeleteTaskPreview,
@@ -87,6 +92,7 @@ type Dependencies = {
   getTask(
     id: string
   ): Promise<Pick<Task, 'id' | 'projectId' | 'name' | 'type' | 'archivedAt'> | null>;
+  listProjectWorkspaces?(projectId: string): Promise<ProjectWorkspacesResult>;
   assertProjectAvailable(projectId: string): Promise<void>;
   ensureMainAgentHostProject?(): Promise<string>;
   setTaskStatus(taskId: string, status: 'review' | 'done' | 'in_progress'): Promise<void>;
@@ -178,7 +184,7 @@ export class CoordinatorService {
         updatedAt: Date.now(),
       };
       await this.save(record);
-      return record;
+      return this.parseRecord(record);
     });
   }
 
@@ -565,7 +571,7 @@ export class CoordinatorService {
         updatedAt: Date.now(),
       };
       await this.save(record);
-      return record;
+      return this.parseRecord(record);
     });
   }
   async migrateToStandalone(id: string, requestId: string): Promise<Coordinator> {
@@ -1150,6 +1156,7 @@ Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ??
       delegationDefaults?: AgentSelection;
       projectAccess?: ProjectAccess;
       projectIds?: string[];
+      repositoryViewTargets?: RepositoryViewTarget[];
     }
   ): Promise<Coordinator> {
     return this.locks.runExclusive(id, async () => {
@@ -1163,6 +1170,14 @@ Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ??
           await this.deps.assertProjectAvailable(projectId);
       if (patch.projectIds)
         for (const projectId of patch.projectIds) await this.deps.assertProjectAvailable(projectId);
+      const nextProjectIds = patch.projectIds ?? record.projectIds;
+      const requestedTargets = patch.repositoryViewTargets ?? record.repositoryViewTargets ?? [];
+      const repositoryViewTargets = requestedTargets.filter((target) =>
+        nextProjectIds.includes(target.projectId)
+      );
+      if (patch.repositoryViewTargets !== undefined) {
+        await this.validateRepositoryViewTargets(nextProjectIds, repositoryViewTargets);
+      }
       if (patch.primary && record.params)
         throw new Error('Change the active main conversation through its session settings.');
       for (const selection of [patch.primary, patch.delegationDefaults]) {
@@ -1173,6 +1188,7 @@ Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ??
       const next = {
         ...record,
         ...patch,
+        repositoryViewTargets,
         ...(name && { name }),
         ...(purpose !== undefined && { purpose }),
       };
@@ -1180,6 +1196,43 @@ Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ??
       if (patch.projectAccess) this.deps.onSchedulingChange?.();
       return next;
     });
+  }
+
+  private async validateRepositoryViewTargets(
+    projectIds: readonly string[],
+    targets: readonly RepositoryViewTarget[]
+  ): Promise<void> {
+    const seen = new Set<string>();
+    for (const target of targets) {
+      if (seen.has(target.projectId)) {
+        throw new Error('Each linked repository can have only one view target.');
+      }
+      seen.add(target.projectId);
+      if (!projectIds.includes(target.projectId)) {
+        throw new Error('Choose a view target from a linked repository.');
+      }
+    }
+    if (targets.length === 0) return;
+    const list = this.deps.listProjectWorkspaces;
+    if (!list) throw new Error('Workspace view targets are unavailable.');
+    const rowsByProject = new Map(
+      await Promise.all(
+        [...seen].map(async (projectId) => [projectId, (await list(projectId)).rows] as const)
+      )
+    );
+    for (const target of targets) {
+      const row = rowsByProject
+        .get(target.projectId)
+        ?.find((candidate) => candidate.workspaceId === target.workspaceId);
+      if (
+        !row ||
+        row.kind === 'candidate' ||
+        (row.kind !== 'root' && row.tasks.length === 0) ||
+        projectWorkspaceOpenInTaskDisabledReason(row) !== undefined
+      ) {
+        throw new Error('Choose an available repository or task workspace.');
+      }
+    }
   }
 
   async addWorkItem(
@@ -1896,7 +1949,7 @@ Approved prerequisite versions: ${JSON.stringify(assignment.dependencyResults ??
           resultVersion: 0,
           submissions: {},
           resultRoute:
-            latest.resultRoutingPolicy === 'workspace'
+            (caller.externalSessionId || latest.resultRoutingPolicy === 'workspace')
               ? { kind: 'workspace' }
               : {
                   kind: 'conversation',

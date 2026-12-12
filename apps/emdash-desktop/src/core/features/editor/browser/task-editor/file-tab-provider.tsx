@@ -47,6 +47,7 @@ import {
 } from './markdown-review-session';
 import { MarkdownReviewView } from './markdown-review-view';
 import { insertIntoMarkdownRichEditor } from './markdown-rich-editor/markdown-rich-events';
+import { MarkdownSourceOutline } from './markdown-source-outline';
 import { RecoveredStaleBanner } from './recovered-stale-banner';
 import { SourceAnnotationMarks } from './source-annotation-marks';
 import { useMarkdownAnnotationResults } from './use-markdown-annotation-results';
@@ -111,7 +112,11 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
   const canToggle = def ? def.editable && !!def.Preview : false;
   const handlesImageDrop = activeFile?.fileKind === 'markdown';
   const canImportImages =
-    handlesImageDrop && !activeFile?.readOnly && !blocked && !liveActionDisabledReason;
+    handlesImageDrop &&
+    activeFile?.viewMode !== 'preview' &&
+    !activeFile?.readOnly &&
+    !blocked &&
+    !liveActionDisabledReason;
   const annotationsAvailable =
     activeFile?.fileKind === 'markdown' &&
     activeFile.inWorkspace &&
@@ -293,8 +298,16 @@ const FileContent = observer(function FileContent({ host, ctx }: TabContentProps
         </div>
       )}
       <div className="relative flex-1 overflow-hidden">
-        <div className="absolute inset-0" style={{ visibility: showSource ? 'visible' : 'hidden' }}>
-          <FileContentRenderer />
+        <div
+          className="@container absolute inset-0 flex"
+          style={{ visibility: showSource ? 'visible' : 'hidden' }}
+        >
+          <div className="min-w-0 flex-1">
+            <FileContentRenderer />
+          </div>
+          {showSource && activeFile?.fileKind === 'markdown' && (
+            <MarkdownSourceOutline key={activeFile.path} tab={activeFile} />
+          )}
         </div>
         {activeFile && blocked && liveActionDisabledReason ? (
           <div className="absolute inset-0">

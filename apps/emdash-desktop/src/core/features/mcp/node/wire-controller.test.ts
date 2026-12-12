@@ -6,13 +6,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { mcpContract } from '../api';
 import { createMcpWireController } from './wire-controller';
 
+const externalClients = { list: vi.fn(), install: vi.fn(), revoke: vi.fn() };
 const remoteHost = hostRef('remote', 'ssh-2');
 
 describe('createMcpWireController', () => {
   it('forwards MCP procedures to the selected host', async () => {
     const saveMcpServer = vi.fn(async () => ok(undefined));
     const client = vi.fn(async () => ok({ agentConfig: { saveMcpServer } }));
-    const controller = createMcpWireController({ runtimes: { client } as never });
+    const controller = createMcpWireController({ externalClients, runtimes: { client } as never });
     const server = {
       name: 'context7',
       transport: 'stdio' as const,
@@ -34,6 +35,7 @@ describe('createMcpWireController', () => {
     const source = liveSource([]);
     const state = vi.fn(() => ({ asLiveSource: () => source }));
     const controller = createMcpWireController({
+      externalClients,
       runtimes: {
         client: async () => ok({ agentConfig: { mcpServers: { state } } }),
       } as never,

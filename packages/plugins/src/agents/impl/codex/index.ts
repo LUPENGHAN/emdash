@@ -35,6 +35,8 @@ export const plugin = definePlugin(
         medium: { label: 'Medium', level: 3 },
         high: { label: 'High', level: 4 },
         xhigh: { label: 'Xhigh', level: 5 },
+        max: { label: 'Max', level: 6 },
+        ultra: { label: 'Ultra', level: 7 },
       },
     },
     usageLimits: { kind: 'supported' },

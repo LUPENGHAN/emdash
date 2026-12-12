@@ -1,12 +1,13 @@
 import type { GitChange } from '@emdash/core/runtimes/git/api';
-import { Badge, Spinner } from '@emdash/ui/react/primitives';
+import { Badge, Button, Spinner, toast } from '@emdash/ui/react/primitives';
 import { ChevronDown, GitBranch, GitCommitHorizontal } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   asAvailableProject,
   getProjectStore,
 } from '@core/features/projects/api/browser/stores/project-selectors';
+import { getBranchLabel } from '@core/features/source-control/api/browser/components/branch-selector-utils';
 import { GitCheckoutStore } from '@core/features/source-control/api/browser/standalone-git-checkout-store';
 import { getGitCheckoutStore } from '@core/features/source-control/api/browser/stores/source-control-selectors';
 import { ChangesListItem } from '@core/features/source-control/contributions/browser/review-components';
@@ -14,41 +15,84 @@ import { useTaskViewContext } from '@core/features/tasks/contributions/browser/t
 import { useTaskComposition } from '@core/features/workbench/api/browser/task-composition-context';
 import { commitRef } from '@core/primitives/git/api';
 import { cn } from '@core/primitives/styling/browser/cn';
+import { getCoordinationClient } from '../api/browser/client';
 import { useCoordinators } from '../api/browser/use-coordinators';
 import { isMainAgentHostProject } from '../api/main-agent-host';
+import { getCoordinatorRepositoryBrowseStore } from './coordinator-repository-browse-store';
+import {
+  CoordinatorWorkspaceOptionsLoader,
+  CoordinatorWorkspaceTargetPicker,
+  workspaceTargetDisabledReason,
+  workspaceTargetLabel,
+  type CoordinatorWorkspaceOptionsState,
+} from './coordinator-workspace-target-picker';
 
 type RepositoryTarget = Readonly<{
   projectId: string;
-  workspaceId: string;
+  workspaceId: string | null;
   name: string;
-  path: string;
+  path: string | null;
+  targetLabel?: string;
+  snapshotLabel?: string;
   connectionId?: string;
 }>;
 
 type ChangeGroup = 'disk' | 'staged';
 
-function activeChangeKey(projectId: string, group: ChangeGroup, path: string): string {
-  return `${projectId}\0${group}\0${path}`;
+function activeChangeKey(
+  projectId: string,
+  workspaceId: string,
+  group: ChangeGroup,
+  path: string
+): string {
+  return `${projectId}\0${workspaceId}\0${group}\0${path}`;
 }
 
 export const CoordinatorChangesPanel = observer(function CoordinatorChangesPanel() {
   const { taskId } = useTaskViewContext();
   const taskView = useTaskComposition();
   const coordinators = useCoordinators();
+  const browseStore = getCoordinatorRepositoryBrowseStore();
   const record = coordinators.data?.find(
     (candidate) => candidate.taskId === taskId || candidate.legacyRuntime?.taskId === taskId
+  );
+  const [workspaceOptions, setWorkspaceOptions] = useState<
+    ReadonlyMap<string, CoordinatorWorkspaceOptionsState>
+  >(() => new Map());
+  const [savingTargets, setSavingTargets] = useState<ReadonlySet<string>>(() => new Set());
+  const handleWorkspaceOptions = useCallback(
+    (projectId: string, state: CoordinatorWorkspaceOptionsState) => {
+      setWorkspaceOptions((current) => {
+        const next = new Map(current);
+        next.set(projectId, state);
+        return next;
+      });
+    },
+    []
   );
   const targetsJson = JSON.stringify(
     (record?.projectIds ?? []).flatMap((projectId): RepositoryTarget[] => {
       if (isMainAgentHostProject(projectId)) return [];
       const project = asAvailableProject(getProjectStore(projectId))?.project;
-      if (!project?.repositoryWorkspaceId) return [];
+      if (!project) return [];
+      const targetId = (record?.repositoryViewTargets ?? []).find(
+        (target) => target.projectId === projectId
+      )?.workspaceId;
+      const option = workspaceOptions
+        .get(projectId)
+        ?.options.find((candidate) => candidate.workspaceId === targetId);
+      const available = option && !workspaceTargetDisabledReason(option) ? option : undefined;
+      const snapshotBranch = record ? browseStore.get(record.id, projectId) : undefined;
       return [
         {
           projectId,
-          workspaceId: project.repositoryWorkspaceId,
+          workspaceId: available?.workspaceId ?? null,
           name: project.name,
-          path: project.path,
+          path: available?.path ?? null,
+          ...(available ? { targetLabel: workspaceTargetLabel(available) } : {}),
+          ...(snapshotBranch
+            ? { snapshotLabel: getBranchLabel(snapshotBranch, { remote: 'full' }) }
+            : {}),
           ...(project.type === 'ssh' ? { connectionId: project.connectionId } : {}),
         },
       ];
@@ -67,6 +111,7 @@ export const CoordinatorChangesPanel = observer(function CoordinatorChangesPanel
     const next = new Map<string, GitCheckoutStore>();
     const owned: GitCheckoutStore[] = [];
     for (const target of targets) {
+      if (!target.workspaceId || !target.path || target.snapshotLabel) continue;
       const existing = getGitCheckoutStore(target.workspaceId);
       if (existing) {
         next.set(target.projectId, existing);
@@ -94,7 +139,8 @@ export const CoordinatorChangesPanel = observer(function CoordinatorChangesPanel
     group: ChangeGroup,
     preview: boolean
   ) => {
-    setActiveKey(activeChangeKey(target.projectId, group, change.path));
+    if (!target.workspaceId || !target.path) return;
+    setActiveKey(activeChangeKey(target.projectId, target.workspaceId, group, change.path));
     taskView.activePane.open(
       'diff',
       {
@@ -110,7 +156,7 @@ export const CoordinatorChangesPanel = observer(function CoordinatorChangesPanel
           workspaceId: target.workspaceId,
           workspacePath: target.path,
           ...(target.connectionId ? { sshConnectionId: target.connectionId } : {}),
-          label: target.name,
+          label: target.targetLabel ? `${target.name} · ${target.targetLabel}` : target.name,
         },
       },
       { preview }
@@ -122,52 +168,98 @@ export const CoordinatorChangesPanel = observer(function CoordinatorChangesPanel
     0
   );
 
-  return (
-    <section
-      className="surface-paper flex h-full min-h-0 flex-col bg-(--em-surface)"
-      aria-labelledby="coordinator-changes-heading"
-      data-testid="coordinator-changes-panel"
-    >
-      <div className="shrink-0 border-b border-border px-3 py-2">
-        <h2 id="coordinator-changes-heading" className="text-xs font-medium text-foreground">
-          更改
-        </h2>
-        <div className="text-xs text-foreground-muted">
-          {targets.length === 0
-            ? '当前没有可用的关联仓库'
-            : `${targets.length} 个仓库 · ${totalChanges} 个变更`}
-        </div>
-      </div>
+  const selectWorkspaceTarget = async (projectId: string, workspaceId: string) => {
+    if (!record) return;
+    setSavingTargets((current) => new Set(current).add(projectId));
+    try {
+      const repositoryViewTargets = [
+        ...(record.repositoryViewTargets ?? []).filter((target) => target.projectId !== projectId),
+        { projectId, workspaceId },
+      ];
+      await (await getCoordinationClient()).update({ id: record.id, repositoryViewTargets });
+      browseStore.clear(record.id, projectId);
+      toast.success('查看目标已更新');
+    } catch (error) {
+      toast.error('无法更新查看目标', { description: String(error) });
+    } finally {
+      setSavingTargets((current) => {
+        const next = new Set(current);
+        next.delete(projectId);
+        return next;
+      });
+    }
+  };
 
-      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-1.5">
-        {coordinators.isLoading && targets.length === 0 ? (
-          <div className="flex h-24 items-center justify-center" aria-label="正在加载仓库变更">
-            <Spinner size="sm" />
+  return (
+    <>
+      {(record?.projectIds ?? [])
+        .filter((projectId) => !isMainAgentHostProject(projectId))
+        .map((projectId) => (
+          <CoordinatorWorkspaceOptionsLoader
+            key={projectId}
+            projectId={projectId}
+            onChange={handleWorkspaceOptions}
+          />
+        ))}
+      <section
+        className="surface-paper flex h-full min-h-0 flex-col bg-(--em-surface)"
+        aria-labelledby="coordinator-changes-heading"
+        data-testid="coordinator-changes-panel"
+      >
+        <div className="shrink-0 border-b border-border px-3 py-2">
+          <h2 id="coordinator-changes-heading" className="text-xs font-medium text-foreground">
+            更改
+          </h2>
+          <div className="text-xs text-foreground-muted">
+            {targets.length === 0
+              ? '当前没有可用的关联仓库'
+              : `${targets.length} 个仓库 · ${totalChanges} 个变更`}
           </div>
-        ) : null}
-        {targets.map((target) => {
-          const checkout = checkouts.get(target.projectId);
-          return (
-            <RepositoryChangesSection
-              key={target.projectId}
-              target={target}
-              checkout={checkout}
-              collapsed={collapsedRepositories.has(target.projectId)}
-              activeKey={activeKey}
-              onToggle={() => {
-                setCollapsedRepositories((current) => {
-                  const next = new Set(current);
-                  if (next.has(target.projectId)) next.delete(target.projectId);
-                  else next.add(target.projectId);
-                  return next;
-                });
-              }}
-              onOpen={openChange}
-            />
-          );
-        })}
-      </div>
-    </section>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-1.5">
+          {coordinators.isLoading && targets.length === 0 ? (
+            <div className="flex h-24 items-center justify-center" aria-label="正在加载仓库变更">
+              <Spinner size="sm" />
+            </div>
+          ) : null}
+          {targets.map((target) => {
+            const checkout = checkouts.get(target.projectId);
+            return (
+              <RepositoryChangesSection
+                key={target.projectId}
+                target={target}
+                checkout={checkout}
+                collapsed={collapsedRepositories.has(target.projectId)}
+                activeKey={activeKey}
+                workspaceState={workspaceOptions.get(target.projectId)}
+                targetWorkspaceId={
+                  (record?.repositoryViewTargets ?? []).find(
+                    (candidate) => candidate.projectId === target.projectId
+                  )?.workspaceId
+                }
+                savingTarget={savingTargets.has(target.projectId)}
+                onReturnTarget={() => {
+                  if (record) browseStore.clear(record.id, target.projectId);
+                }}
+                onToggle={() => {
+                  setCollapsedRepositories((current) => {
+                    const next = new Set(current);
+                    if (next.has(target.projectId)) next.delete(target.projectId);
+                    else next.add(target.projectId);
+                    return next;
+                  });
+                }}
+                onOpen={openChange}
+                onSelectTarget={(workspaceId) => {
+                  void selectWorkspaceTarget(target.projectId, workspaceId);
+                }}
+              />
+            );
+          })}
+        </div>
+      </section>
+    </>
   );
 });
 
@@ -176,13 +268,21 @@ const RepositoryChangesSection = observer(function RepositoryChangesSection({
   checkout,
   collapsed,
   activeKey,
+  workspaceState,
+  targetWorkspaceId,
+  savingTarget,
   onToggle,
   onOpen,
+  onSelectTarget,
+  onReturnTarget,
 }: {
   target: RepositoryTarget;
   checkout: GitCheckoutStore | undefined;
   collapsed: boolean;
   activeKey: string | null;
+  workspaceState: CoordinatorWorkspaceOptionsState | undefined;
+  targetWorkspaceId: string | undefined;
+  savingTarget: boolean;
   onToggle: () => void;
   onOpen: (
     target: RepositoryTarget,
@@ -190,6 +290,8 @@ const RepositoryChangesSection = observer(function RepositoryChangesSection({
     group: ChangeGroup,
     preview: boolean
   ) => void;
+  onSelectTarget: (workspaceId: string) => void;
+  onReturnTarget: () => void;
 }) {
   const unstaged = checkout?.unstagedFileChanges ?? [];
   const staged = checkout?.stagedFileChanges ?? [];
@@ -223,7 +325,29 @@ const RepositoryChangesSection = observer(function RepositoryChangesSection({
 
       {!collapsed ? (
         <div id={bodyId}>
-          {!checkout || checkout.isLoading ? (
+          <div className="border-b border-border px-2 py-1.5">
+            <CoordinatorWorkspaceTargetPicker
+              projectName={target.name}
+              state={workspaceState}
+              targetWorkspaceId={targetWorkspaceId}
+              saving={savingTarget}
+              onSelect={onSelectTarget}
+            />
+          </div>
+          {target.snapshotLabel ? (
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <p className="min-w-0 text-xs text-foreground-passive">
+                正在浏览 {target.snapshotLabel} 的只读快照
+              </p>
+              <Button type="button" variant="ghost" size="xs" onClick={onReturnTarget}>
+                返回工作区
+              </Button>
+            </div>
+          ) : !target.workspaceId ? (
+            <p className="px-3 py-3 text-xs text-foreground-passive">
+              选择一个任务工作区以查看变更
+            </p>
+          ) : !checkout || checkout.isLoading ? (
             <div
               className="flex h-16 items-center justify-center"
               aria-label={`正在加载 ${target.name} 的变更`}
@@ -298,7 +422,10 @@ function ChangeListGroup({
         <ChangesListItem
           key={change.path}
           change={change}
-          isActive={activeKey === activeChangeKey(target.projectId, group, change.path)}
+          isActive={
+            !!target.workspaceId &&
+            activeKey === activeChangeKey(target.projectId, target.workspaceId, group, change.path)
+          }
           className="rounded-none px-2.5"
           aria-label={`${target.name} ${label} ${change.path}`}
           onClick={() => onOpen(target, change, group, true)}

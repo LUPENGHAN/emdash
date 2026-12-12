@@ -7,6 +7,7 @@ import type { UsageLimits } from '@core/features/model-providers/api';
 import type { RequirementsOperations } from '@core/features/requirements/api/types';
 import type { AgentCaller, AgentControlAction, AgentControlResult } from '../api';
 import { mcpPath, verifyMcpPath } from './caller-tokens';
+import { startExternalMcpHost, type ExternalMcpOptions } from './external-mcp-host';
 import { registerAgentControlTools } from './mcp-tools';
 
 /** Tried first so agents' URLs survive restarts; any free port if it is taken. */
@@ -21,6 +22,8 @@ export type AgentControlServerDeps = {
   requirements: Pick<RequirementsOperations, 'list' | 'add' | 'update' | 'remove'>;
   memory: Pick<MemoryOperations, 'list' | 'add' | 'get' | 'update' | 'remove'>;
   preferredPort?: number;
+  external?: ExternalMcpOptions;
+  onExternalError?: (error: unknown) => void;
 };
 
 export type AgentControlServer = {
@@ -104,15 +107,25 @@ export async function startAgentControlServer(
     port = await listen(0);
   }
 
+  let closeExternal: (() => Promise<void>) | undefined;
+  if (deps.external) {
+    try {
+      closeExternal = await startExternalMcpHost(deps.external, deps.version);
+    } catch (error) {
+      deps.onExternalError?.(error);
+    }
+  }
   return {
     get port() {
       return port;
     },
     urlFor: (conversationId) => `http://127.0.0.1:${port}${mcpPath(deps.secret, conversationId)}`,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await closeExternal?.();
+      await new Promise<void>((resolve) => {
         http.closeAllConnections();
         http.close(() => resolve());
-      }),
+      });
+    },
   };
 }

@@ -107,6 +107,7 @@ export {
   type MarkdownVariant,
 } from './markdown/markdown';
 export { type MarkdownHeading } from './markdown/heading-ids';
+export { markdownSourceHeadings } from './markdown/source-headings';
 export { InlineMarkdown, type InlineMarkdownProps } from './markdown/inline-markdown';
 export { MermaidBlock, type MermaidBlockProps } from './markdown/mermaid-block';
 export { ComboboxPopover, type ComboboxPopoverProps } from './combobox-popover';

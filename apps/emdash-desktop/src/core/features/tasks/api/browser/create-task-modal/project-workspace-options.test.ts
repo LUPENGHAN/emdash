@@ -13,6 +13,10 @@ describe('projectWorkspaceOption', () => {
       linesAdded: 4,
       linesDeleted: 2,
       taskName: null,
+      taskId: null,
+      taskStatus: null,
+      taskArchivedAt: null,
+      lastActivityAt: null,
       isLive: false,
       linkedTaskCount: 0,
     });

@@ -6,6 +6,8 @@ import { page, userEvent } from 'vitest/browser';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { AnnotationSelectionLayer } from '@core/features/editor/browser/task-editor/annotation-selection-layer';
 import { MarkdownAnnotations } from '@core/features/editor/browser/task-editor/markdown-annotations';
+import { PaneProvider } from '@core/features/workbench/contributions/browser/tabs/pane-provider';
+import type { Pane } from '@core/primitives/workbench-shell/browser/tabs/pane-layout-store';
 
 const seam = vi.hoisted(() => {
   const selectionListeners = new Set<(selection: unknown) => void>();
@@ -17,7 +19,21 @@ const seam = vi.hoisted(() => {
     subscribe: vi.fn(),
     send: vi.fn(),
     readFile: vi.fn(),
-    target: { id: 'agent', title: 'Review agent', type: 'acp' },
+    target: {
+      id: 'agent',
+      title: 'Review agent',
+      type: 'acp',
+      providerId: 'codex',
+      projectId: 'project',
+    },
+    other: {
+      id: 'other',
+      title: 'Review agent',
+      type: 'pty',
+      providerId: 'codex',
+      projectId: 'project',
+    },
+    visible: vi.fn<() => string | undefined>(),
     onSelectionChange: (listener: (selection: unknown) => void) => {
       selectionListeners.add(listener);
       return () => {
@@ -29,6 +45,9 @@ const seam = vi.hoisted(() => {
     },
   };
 });
+vi.mock('@core/features/workbench/api/browser/tabs/use-pane-scope', () => ({
+  usePaneScope: () => ({ isFocused: true }),
+}));
 vi.mock('@core/features/editor/browser/task-editor/editor-provider', () => ({
   useEditorContext: () => ({
     getSelectionOffsets: seam.select,
@@ -45,12 +64,30 @@ vi.mock('@core/features/editor/api/browser/client', () => ({
 }));
 vi.mock('@core/features/conversations/api/browser/conversation-selectors', () => ({
   getConversationsForTask: () => ({
-    conversations: new Map([[seam.target.id, { data: seam.target, status: 'idle' }]]),
+    conversations: new Map(
+      [seam.other, seam.target].map((data) => [data.id, { data, status: 'idle' }])
+    ),
   }),
 }));
-vi.mock('@core/features/conversations/api/browser/send-to-conversation', () => ({
-  sendToConversation: seam.send,
+vi.mock('@core/features/workbench/api/browser/task-composition-selectors', () => ({
+  getTaskComposition: () => ({
+    paneLayout: {
+      focusedPane: { activeEntry: { kind: 'file' } },
+      groups: [
+        { pane: { activeEntry: { kind: 'acp-chat', state: { conversationId: seam.visible() } } } },
+      ],
+    },
+  }),
 }));
+vi.mock(
+  '@core/features/conversations/api/browser/send-to-conversation',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@core/features/conversations/api/browser/send-to-conversation')
+    >()),
+    sendToConversation: seam.send,
+  })
+);
 vi.mock('@core/features/files/api/browser/client', () => ({
   getFilesClient: async () => ({ fs: { readText: seam.readFile } }),
 }));
@@ -71,20 +108,30 @@ it('sends immediately from the inline Save and send action', async () => {
   } as unknown as FileTabResource;
   const annotationKeyPrefix = `emdash.markdown-annotations:${taskId}:`;
   seam.register.mockResolvedValue(undefined);
-  seam.send.mockResolvedValue(undefined);
+  seam.send.mockResolvedValue('accepted');
+  seam.visible.mockReturnValue('agent');
   seam.register.mockClear();
   seam.send.mockClear();
 
   try {
     flushSync(() =>
       root.render(
-        <AnnotationSelectionLayer
-          taskId={taskId}
-          tab={tab}
-          previewRoot={previewRoot as RefObject<HTMLDivElement | null>}
-        />
+        <PaneProvider
+          group={{ paneId: 'editor', pane: {} } as Pane}
+          canSplit={false}
+          splitPane={() => {}}
+          splitPaneDown={() => {}}
+        >
+          <input aria-label="编辑器" onBlur={() => seam.emitSelection(null)} />
+          <AnnotationSelectionLayer
+            taskId={taskId}
+            tab={tab}
+            previewRoot={previewRoot as RefObject<HTMLDivElement | null>}
+          />
+        </PaneProvider>
       )
     );
+    await page.getByLabelText('编辑器').click();
     const start = content.indexOf('Alpha');
     flushSync(() =>
       seam.emitSelection({
@@ -96,10 +143,13 @@ it('sends immediately from the inline Save and send action', async () => {
     );
 
     await page.getByRole('button', { name: '为所选文字添加标注' }).click();
+    await expect.element(page.getByLabelText('意见或修改建议')).toBeVisible();
+    flushSync(() => seam.emitSelection(null));
     await page.getByLabelText('意见或修改建议').fill('Change first');
     await page.getByRole('button', { name: '保存并发送' }).click();
 
     await vi.waitFor(() => expect(seam.send).toHaveBeenCalledOnce());
+    expect(seam.send.mock.calls[0]?.[1]).toEqual(seam.target);
     const stored = Object.keys(localStorage)
       .filter((key) => key.startsWith(annotationKeyPrefix))
       .map((key) => JSON.parse(localStorage.getItem(key)!) as { status: string });
@@ -118,6 +168,8 @@ it('creates selections from the inline trigger, batches them, and receives resul
   seam.register.mockClear();
   seam.send.mockClear();
   const taskId = crypto.randomUUID();
+  seam.visible.mockReturnValue(undefined);
+  seam.send.mockResolvedValue('written');
   const contentA = '前言\nAlpha\n末尾';
   const contentB = 'Beta\n附录';
   const host = document.createElement('div');
@@ -205,9 +257,11 @@ it('creates selections from the inline trigger, batches them, and receives resul
     render('/workspace/b.md', contentB, true);
     await page.getByRole('checkbox', { name: /a\.md/ }).click();
     await page.getByRole('checkbox', { name: /b\.md/ }).click();
-    await page.getByLabelText('目标 Agent 对话').selectOptions('agent');
+    await expect.element(page.getByRole('button', { name: '提交选中标注' })).toBeDisabled();
+    await page.getByLabelText('目标 Agent 对话').selectOptions('other');
     await page.getByRole('button', { name: '提交选中标注' }).click();
     await vi.waitFor(() => expect(seam.send).toHaveBeenCalledOnce());
+    expect(seam.send.mock.calls[0]?.[1]).toEqual(seam.other);
     const prompt = seam.send.mock.calls[0]![2] as string;
     expect(prompt).toContain('/workspace/a.md');
     expect(prompt).toContain('/workspace/b.md');

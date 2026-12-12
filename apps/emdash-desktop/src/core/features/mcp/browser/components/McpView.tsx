@@ -4,6 +4,7 @@ import React from 'react';
 import { McpLibraryPanel } from '@core/features/agent-library/contributions/browser/mcp-library-panel';
 import { McpPanel } from '@core/features/mcp/contributions/browser/McpPanel';
 import { useInstalledMcpServersLiveModel } from '../live-model-hooks';
+import { ExternalClientsPanel } from './external-clients-panel';
 
 export const McpView: React.FC = () => {
   const { data: agentServers } = useInstalledMcpServersLiveModel(LOCAL_HOST_REF);
@@ -14,6 +15,7 @@ export const McpView: React.FC = () => {
         title="MCP"
         description="Servers Emdash gives the agents it starts"
       />
+      <ExternalClientsPanel />
       <McpLibraryPanel agentServers={agentServers} />
       <McpPanel
         host={LOCAL_HOST_REF}

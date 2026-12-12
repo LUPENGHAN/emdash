@@ -11,8 +11,13 @@ export type AnnotationResultMap = Record<string, MarkdownAnnotationResult>;
 export function useMarkdownAnnotationResults(
   taskId: string,
   batchIds: readonly string[]
-): { results: AnnotationResultMap; error?: string } {
+): {
+  results: AnnotationResultMap;
+  resultErrors: Record<string, string | undefined>;
+  error?: string;
+} {
   const [results, setResults] = useState<AnnotationResultMap>({});
+  const [resultErrors, setResultErrors] = useState<Record<string, string | undefined>>({});
   const [error, setError] = useState<string>();
   const batchKey = Array.from(new Set(batchIds)).sort().join(',');
 
@@ -38,6 +43,14 @@ export function useMarkdownAnnotationResults(
                 batches.flatMap(
                   (batch) =>
                     batch?.results.map((result) => [`${batch.batchId}:${result.id}`, result]) ?? []
+                )
+              ),
+            }));
+            setResultErrors((current) => ({
+              ...current,
+              ...Object.fromEntries(
+                batches.flatMap((batch) =>
+                  batch ? [[batch.batchId, batch.resultError?.message]] : []
                 )
               ),
             }));
@@ -70,5 +83,5 @@ export function useMarkdownAnnotationResults(
     };
   }, [batchKey, taskId]);
 
-  return { results, error };
+  return { results, resultErrors, error };
 }

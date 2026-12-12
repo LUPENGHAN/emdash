@@ -270,6 +270,12 @@ export const workspaceRuntimeMigrationAuditSchema = z.object({
 });
 export type WorkspaceRuntimeMigrationAudit = z.infer<typeof workspaceRuntimeMigrationAuditSchema>;
 
+export const repositoryViewTargetSchema = z.object({
+  projectId: z.string().min(1),
+  workspaceId: z.string().min(1),
+});
+export type RepositoryViewTarget = z.infer<typeof repositoryViewTargetSchema>;
+
 export type Coordinator = {
   version: '14' | '15';
   id: string;
@@ -277,6 +283,8 @@ export type Coordinator = {
   name: string;
   projectId: string;
   projectIds: string[];
+  /** Per-project working copy shown by Files and Changes; never an execution grant. */
+  repositoryViewTargets?: RepositoryViewTarget[];
   projectAccess?: ProjectAccess;
   /** Stable ordinary Task workspace used to host the coordinator UI and its root Agent. */
   legacyRuntime?: LegacyWorkspaceRuntime;
@@ -763,6 +771,7 @@ export const coordinatorRecord = defineVersionedSchema()
       })
       .extend({
         version: z.literal('15'),
+        repositoryViewTargets: z.array(repositoryViewTargetSchema).default([]),
         legacyRuntime: legacyWorkspaceRuntimeSchema.optional(),
         conversations: z.record(z.string(), workspaceConversationSchema),
         agentRuns: z.record(z.string(), agentRunSchema),
@@ -783,6 +792,7 @@ export const coordinatorRecord = defineVersionedSchema()
       return {
         ...workspace,
         version: '15' as const,
+        repositoryViewTargets: [],
         legacyRuntime: {
           taskId,
           conversationId,

@@ -3,12 +3,15 @@ import type { McpServer } from '@emdash/core/primitives/mcp/api';
 import { ok } from '@emdash/shared';
 import { defineContract } from '@emdash/wire/rpc';
 import { cell, expose } from '@emdash/wire/state';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import { getMcpClient } from '@core/features/mcp/api/browser/client';
 import { seedSliceWire } from '@core/primitives/wire/browser/testing';
 import { mcpContract, mcpDomain } from '../api';
+import { ExternalClientsPanel } from './components/external-clients-panel';
 import {
   resetInstalledMcpServersLiveModelForTests,
   useInstalledMcpServersLiveModel,
@@ -38,7 +41,33 @@ describe('mcp slice through the wire seam', () => {
   beforeEach(() => {
     savedInputs.length = 0;
     servers.set([fakeServer('context7')]);
+    let authorized = false;
+    let scoped = false;
     handle = seedSliceWire(mcpDomain, mcpContract, {
+      externalClients: async () => [
+        {
+          client: 'codex',
+          configPath: '/tmp/test/config.toml',
+          authorized,
+          state: authorized ? 'enabled' : 'available',
+        },
+        {
+          client: 'antigravity',
+          root: '/tmp/project',
+          name: 'Project',
+          configPath: '/tmp/project/.agents/mcp_config.json',
+          authorized: scoped,
+          state: scoped ? 'enabled' : 'available',
+        },
+      ],
+      installExternalClient: async (target: unknown) => {
+        if (target === 'codex') authorized = true;
+        if ((target as { root?: string })?.root === '/tmp/project') scoped = true;
+      },
+      revokeExternalClient: async (target: unknown) => {
+        if (target === 'codex') authorized = false;
+        if ((target as { root?: string })?.root === '/tmp/project') scoped = false;
+      },
       servers: expose(nestedMcpContract.servers, { list: servers }),
       saveServer: async (input: unknown) => {
         savedInputs.push(input);
@@ -69,6 +98,27 @@ describe('mcp slice through the wire seam', () => {
 
     const listed = await client.listForAgent({ host: LOCAL_HOST_REF, providerId: 'claude' });
     expect(listed).toEqual(ok({ servers: [fakeServer('for-agent')] }));
+  });
+
+  it('enables and revokes the external client in MCP settings', async () => {
+    const queryClient = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ExternalClientsPanel />
+        </QueryClientProvider>
+      );
+    });
+    await page.getByRole('button', { name: '启用 Codex' }).click();
+    await page.getByRole('button', { name: '撤销 Codex' }).click();
+    await expect.element(page.getByRole('button', { name: '启用 Codex' })).toBeEnabled();
+    await page.getByLabelText('工作区', { exact: true }).selectOptions('/tmp/project');
+    await page.getByRole('button', { name: '启用 此工作区的 Antigravity' }).click();
+    await page.getByRole('button', { name: '撤销 此工作区的 Antigravity' }).click();
+    await expect
+      .element(page.getByRole('button', { name: '启用 此工作区的 Antigravity' }))
+      .toBeEnabled();
+    queryClient.clear();
   });
 
   it('streams live-model updates into the slice hook', async () => {

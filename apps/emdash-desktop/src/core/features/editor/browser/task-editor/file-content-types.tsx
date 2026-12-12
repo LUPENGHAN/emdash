@@ -20,6 +20,7 @@ import { readImageFile } from '@core/features/files/api/browser/file-content';
 import { BinaryRenderer } from '../renderers/binary-renderer';
 import { CsvRenderer } from '../renderers/csv-renderer';
 import { ImageRenderer } from '../renderers/image-renderer';
+import { MarkdownEditorRenderer } from '../renderers/markdown-renderer';
 import { SvgRenderer } from '../renderers/svg-renderer';
 import type { ManagedFileKind } from '../renderers/types';
 import { MarkdownRichSurface } from './markdown-rich-editor/markdown-rich-surface';
@@ -37,9 +38,13 @@ function CsvPreview({ tab }: { tab: FileTabResource }) {
   return <CsvRenderer tab={tab} />;
 }
 
-function MarkdownPreview({ tab }: { tab: FileTabResource }) {
-  return <MarkdownRichSurface tab={tab} />;
-}
+const MarkdownPreview = observer(function MarkdownPreview({ tab }: { tab: FileTabResource }) {
+  return tab.viewMode === 'preview' ? (
+    <MarkdownEditorRenderer tab={tab} />
+  ) : (
+    <MarkdownRichSurface tab={tab} />
+  );
+});
 
 function HtmlPreview({ tab }: { tab: FileTabResource }) {
   return <HtmlRenderer tab={tab} />;

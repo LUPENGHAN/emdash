@@ -207,6 +207,7 @@ function sameHeadings(left: MarkdownHeading[], right: MarkdownHeading[]): boolea
     left.every(
       (heading, index) =>
         heading.id === right[index]?.id &&
+        heading.sourceLine === right[index]?.sourceLine &&
         heading.text === right[index]?.text &&
         heading.depth === right[index]?.depth
     )
