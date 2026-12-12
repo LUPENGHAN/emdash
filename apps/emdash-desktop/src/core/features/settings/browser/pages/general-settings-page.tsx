@@ -1,5 +1,4 @@
 import { PageLayout, SettingsSection } from '@emdash/ui/react/patterns';
-import { AccountTab } from '../components/AccountTab';
 import NotificationSettingsCard from '../components/NotificationSettingsCard';
 import {
   AutoGenerateTaskNamesRow,
@@ -20,11 +19,8 @@ export function GeneralSettingsPage() {
         sticky
         draggable
         title="General"
-        description="Manage your account, app updates, and task preferences."
+        description="Manage app updates and task preferences."
       />
-      <SettingsSection>
-        <AccountTab />
-      </SettingsSection>
       <SettingsSection title="App">
         <UpdateCard />
         <TelemetryCard />

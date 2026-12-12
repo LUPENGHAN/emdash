@@ -1,7 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { app, shell } from 'electron';
-import type { EmdashAccountService } from '@core/features/account/node/services/emdash-account-service';
 import { listExternalWorkspaceScopes } from '@core/features/agent-control/node/external-workspace-scope';
 import { ExternalClientInstaller } from '@core/features/mcp/node/external-client-installer';
 import { provisionWorkspaceErrorToWorkspaceError } from '@core/features/workspaces/node/wire-controller';
@@ -34,21 +33,11 @@ import {
 } from '@main/host/popout-windows';
 import { setTrayVisible } from '@main/host/tray';
 import { updateOperations } from '@main/host/updates/controller-operations';
-import { waitlistOperations } from '@main/host/waitlist/controller-operations';
 import { applyNativeTheme } from '@main/host/window';
 import { log } from '@main/lib/logger';
 import { telemetryService } from '@main/lib/telemetry';
 import type { DatabaseBundle } from './phases/database';
 import type { ServicesBundle } from './phases/services';
-
-export function wireAccountTelemetry(accountService: EmdashAccountService): void {
-  accountService.on('accountChanged', (username, userId, email) => {
-    void telemetryService.identify(username, userId, email);
-  });
-  accountService.on('accountCleared', () => {
-    telemetryService.clearIdentity();
-  });
-}
 
 export type DesktopControllerOptions = Omit<
   DesktopControllerContext,
@@ -65,7 +54,6 @@ export function createDesktopWireOptions(
   const getDependencyManager = createDependencyManagerResolver(runtimes.clients.hostDependencies);
   return {
     terminalFileSources,
-    accountService: services.account,
     agentDependencies: {
       ensureAgentDependenciesProbed,
       getDependencyManager,
@@ -196,7 +184,6 @@ export function createDesktopWireOptions(
     updateOperations,
     usage: services.usage,
     usageStats: services.usageStats,
-    waitlistOperations,
     workspaceIdentity: database.workspaceIdentity,
     workspacePlacement: services.workspacePlacement,
     workspaces: {

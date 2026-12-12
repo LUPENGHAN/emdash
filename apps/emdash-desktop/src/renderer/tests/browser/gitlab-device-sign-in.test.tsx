@@ -14,24 +14,6 @@ const client = vi.hoisted(() => ({
   cancelDeviceFlow: vi.fn(async () => undefined),
 }));
 const host = vi.hoisted(() => ({ openExternal: vi.fn(async () => undefined) }));
-const accountHooks = vi.hoisted(() => ({
-  session: { isSignedIn: false, hasAccount: false },
-  signIn: vi.fn(async (_input: { provider?: string; accountId?: string } | undefined) => ({
-    success: true,
-  })),
-  linkProvider: vi.fn(async (_input: { provider?: string; accountId?: string } | undefined) => ({
-    success: true,
-    providerAccount: { login: 'tanuki' },
-    providerAccountStatus: 'created',
-  })),
-}));
-
-vi.mock('@core/features/account/api/browser/useAccount', () => ({
-  useAccountSession: () => ({ data: accountHooks.session }),
-  useAccountSignIn: () => ({ mutateAsync: accountHooks.signIn, isPending: false }),
-  useAccountLinkProvider: () => ({ mutateAsync: accountHooks.linkProvider, isPending: false }),
-}));
-
 vi.mock('@core/features/integrations/api/browser/client', () => ({
   getIntegrationsClient: async () => client,
 }));
@@ -91,7 +73,6 @@ describe('GitLab device sign-in', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    accountHooks.session = { isSignedIn: false, hasAccount: false };
     controller = {
       complete: vi.fn<(result: unknown) => void>(),
       dismiss: vi.fn<() => void>(),
@@ -150,44 +131,13 @@ describe('GitLab device sign-in', () => {
     await act(async () => button('Use device flow').click());
   }
 
-  it('offers Emdash sign-in, device sign-in, and the token form', async () => {
+  it('offers device sign-in and the token form without Emdash sign-in', async () => {
     await render('integrationSetupModal', <IntegrationSetupModal integration="gitlab" />);
-    expect(button('Continue')).toBeTruthy();
+    expect(document.querySelector('button[aria-label="Continue"]')).toBeNull();
     expect(button('Use device flow')).toBeTruthy();
 
     await act(async () => button('Use an access token').click());
     expect(document.querySelector('input[type="password"]')).not.toBeNull();
-  });
-
-  it('signs in to Emdash with GitHub, then links GitLab, when signed out', async () => {
-    await render('integrationSetupModal', <IntegrationSetupModal integration="gitlab" />);
-    expect(document.body.textContent).toContain('Link GitLab to Emdash');
-    await act(async () => button('Continue').click());
-    expect(accountHooks.signIn).toHaveBeenCalledExactlyOnceWith({ provider: 'github' });
-    expect(accountHooks.linkProvider).toHaveBeenCalledExactlyOnceWith({ provider: 'gitlab' });
-    expect(controller.complete).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not link GitLab when the GitHub sign-in fails', async () => {
-    accountHooks.signIn.mockResolvedValueOnce({
-      success: false,
-      error: 'Sign-in cancelled.',
-    } as never);
-    await render('integrationSetupModal', <IntegrationSetupModal integration="gitlab" />);
-    await act(async () => button('Continue').click());
-    expect(accountHooks.linkProvider).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain('Sign-in cancelled.');
-    expect(controller.complete).not.toHaveBeenCalled();
-  });
-
-  it('links GitLab to a signed-in Emdash account instead of offering device sign-in', async () => {
-    accountHooks.session = { isSignedIn: true, hasAccount: true };
-    await render('integrationSetupModal', <IntegrationSetupModal integration="gitlab" />);
-    expect(document.querySelector('button[aria-label="Use device flow"]')).toBeNull();
-
-    await act(async () => button('Link').click());
-    expect(accountHooks.linkProvider).toHaveBeenCalledWith({ provider: 'gitlab' });
-    expect(controller.complete).toHaveBeenCalledTimes(1);
   });
 
   it('signs in with a code inside the connect modal and completes it on approval', async () => {
@@ -264,19 +214,6 @@ describe('GitLab device sign-in', () => {
     await startDeviceSignIn('https://gitlab.com:42');
     expect(client.startDeviceFlow).toHaveBeenCalledWith({
       integrationId: 'gitlab',
-      accountId: 'https://gitlab.com:42',
-    });
-  });
-
-  it('reconnects the selected account through Emdash sign-in', async () => {
-    await render(
-      'integrationSetupModal',
-      <IntegrationSetupModal integration="gitlab" accountId="https://gitlab.com:42" />
-    );
-    await act(async () => button('Continue').click());
-    expect(accountHooks.signIn).toHaveBeenCalledWith({ provider: 'github' });
-    expect(accountHooks.linkProvider).toHaveBeenCalledWith({
-      provider: 'gitlab',
       accountId: 'https://gitlab.com:42',
     });
   });

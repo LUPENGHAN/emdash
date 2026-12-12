@@ -1,7 +1,6 @@
 import { Tooltip } from '@emdash/ui/react/primitives';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAccountSession } from '@core/features/account/api/browser/useAccount';
 import { ResumeWritingWatcher } from '@core/features/conversations/browser/resume-writing-watcher';
 import { useIntegrationAccountEvents } from '@core/features/integrations/api/browser/use-integration-account-events';
 import { IntegrationsProvider } from '@core/features/integrations/contributions/browser/integrations-provider';
@@ -29,7 +28,7 @@ import { isBrowserHost } from './lib/runtime/browser-host';
 export const HAS_SEEN_ONBOARDING = 'emdash:has-seen-onboarding:v1';
 
 type AppView = 'onboarding' | 'welcome' | 'workspace';
-type OnboardingStep = 'sign-in' | 'import';
+type OnboardingStep = 'import';
 
 function AppContent() {
   useIntegrationAccountEvents();
@@ -43,10 +42,9 @@ function AppContent() {
       : 'onboarding'
   );
 
-  const { data: session, isLoading: sessionLoading } = useAccountSession();
   const { data: legacyStatus, isLoading: legacyLoading } = useLegacyPortStatus();
 
-  const isLoading = sessionLoading || legacyLoading;
+  const isLoading = legacyLoading;
 
   const queriesReported = useRef(false);
   useEffect(() => {
@@ -63,12 +61,11 @@ function AppContent() {
   useEffect(() => {
     if (!isLoading && view === 'onboarding' && frozenSteps === null) {
       const computed: OnboardingStep[] = [];
-      if (!session?.isSignedIn) computed.push('sign-in');
       const needsImport = legacyStatus?.hasImportSources && !legacyStatus.portStatus;
       if (needsImport) computed.push('import');
       setFrozenSteps(computed);
     }
-  }, [view, isLoading, frozenSteps, session, legacyStatus]);
+  }, [view, isLoading, frozenSteps, legacyStatus]);
 
   const stepsNeeded = frozenSteps ?? [];
 

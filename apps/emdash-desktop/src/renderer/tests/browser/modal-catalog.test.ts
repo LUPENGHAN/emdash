@@ -46,7 +46,6 @@ const expectedModalIds = [
   'taskModal',
   'unsavedChangesModal',
   'usageStatsModal',
-  'waitlistModal',
 ] as const;
 
 function openUnsavedChangesForTypeTest() {

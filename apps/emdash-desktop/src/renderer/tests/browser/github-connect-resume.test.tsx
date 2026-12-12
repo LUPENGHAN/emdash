@@ -22,26 +22,8 @@ vi.mock('@core/primitives/desktop-host/browser/host-client', () => ({
   openExternal: vi.fn(async () => undefined),
 }));
 
-const accountHooks = vi.hoisted(() => ({
-  session: { isSignedIn: false, hasAccount: false },
-  signIn: vi.fn(async (_input: { provider?: string; accountId?: string } | undefined) => ({
-    success: true,
-    providerAccount: { login: 'dkonopka' },
-    providerAccountStatus: 'created',
-  })),
-  linkProvider: vi.fn(async (_input: { provider?: string; accountId?: string } | undefined) => ({
-    success: true,
-  })),
-}));
-
 const githubHooks = vi.hoisted(() => ({
   importCliAccounts: vi.fn(async () => ({ success: true, importedAccountIds: [] as string[] })),
-}));
-
-vi.mock('@core/features/account/api/browser/useAccount', () => ({
-  useAccountSession: () => ({ data: accountHooks.session }),
-  useAccountSignIn: () => ({ mutateAsync: accountHooks.signIn, isPending: false }),
-  useAccountLinkProvider: () => ({ mutateAsync: accountHooks.linkProvider, isPending: false }),
 }));
 
 vi.mock('@core/features/github/api/browser/use-github-auth', () => ({
@@ -91,7 +73,6 @@ describe('GitHub connect-and-resume', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    accountHooks.session = { isSignedIn: false, hasAccount: false };
     githubHooks.importCliAccounts.mockResolvedValue({ success: true, importedAccountIds: [] });
     controller = {
       complete: vi.fn<(result: unknown) => void>(),
@@ -152,55 +133,17 @@ describe('GitHub connect-and-resume', () => {
     expect(interruptedSettled).toBe(false);
   });
 
-  it('completes the connect modal after a successful OAuth connect', async () => {
-    await renderConnectModal();
-
-    await act(async () => methodButton('Continue').click());
-
-    expect(accountHooks.signIn).toHaveBeenCalledWith({ provider: 'github' });
-    expect(controller.complete).toHaveBeenCalledTimes(1);
-  });
-
-  it('disables every method and Cancel while authentication is pending', async () => {
-    let finishSignIn!: () => void;
-    accountHooks.signIn.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishSignIn = () =>
-            resolve({
-              success: true,
-              providerAccount: { login: 'dkonopka' },
-              providerAccountStatus: 'created',
-            });
-        })
-    );
-    await renderConnectModal();
-    await act(async () => methodButton('Continue').click());
-
-    const pending = methodButton('Continuing...');
-    expect(pending.disabled).toBe(true);
-    expect(pending.getAttribute('aria-busy')).toBe('true');
-    expect(methodButton('Import from GitHub CLI').disabled).toBe(true);
-    expect(methodButton('Use device flow').disabled).toBe(true);
-    const cancel = [...document.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Cancel'
-    );
-    expect(cancel?.disabled).toBe(true);
-
-    await act(async () => {
-      methodButton('Import from GitHub CLI').click();
-      cancel?.click();
-    });
-    expect(githubHooks.importCliAccounts).not.toHaveBeenCalled();
-    expect(controller.dismiss).not.toHaveBeenCalled();
-    await act(async () => finishSignIn());
-    expect(methodButton('Continue').disabled).toBe(false);
-    expect(cancel?.disabled).toBe(false);
-    expect(controller.complete).toHaveBeenCalledTimes(1);
-  });
-
   it('shows method errors and lets the user try another method', async () => {
+    integrationsClient.startDeviceFlow.mockResolvedValue({
+      success: true,
+      flowId: 'flow-1',
+      userCode: 'ABCD-1234',
+      verificationUri: 'https://github.com/login/device',
+      expiresIn: 900,
+    });
+    integrationsClient.completeDeviceFlow.mockReturnValue(new Promise(() => {}));
     await renderConnectModal();
+    expect(document.querySelector('button[aria-label="Continue"]')).toBeNull();
     await act(async () => methodButton('Import from GitHub CLI').click());
 
     const error = document.querySelector('[role="alert"]');
@@ -209,20 +152,9 @@ describe('GitHub connect-and-resume', () => {
     expect(methodButton('Import from GitHub CLI').disabled).toBe(false);
     expect(controller.complete).not.toHaveBeenCalled();
 
-    await act(async () => methodButton('Continue').click());
+    await act(async () => methodButton('Use device flow').click());
     expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(accountHooks.signIn).toHaveBeenCalledWith({ provider: 'github' });
-    expect(controller.complete).toHaveBeenCalledTimes(1);
-  });
-
-  it('offers account linking for signed-in users and hides device flow', async () => {
-    accountHooks.session = { isSignedIn: true, hasAccount: true };
-    await renderConnectModal();
-    expect(document.querySelector('button[aria-label="Use device flow"]')).toBeNull();
-    await act(async () => methodButton('Link').click());
-    expect(accountHooks.linkProvider).toHaveBeenCalledWith({ provider: 'github' });
-    expect(accountHooks.signIn).not.toHaveBeenCalled();
-    expect(controller.complete).toHaveBeenCalledTimes(1);
+    expect(integrationsClient.startDeviceFlow).toHaveBeenCalledWith({ integrationId: 'github' });
   });
 
   it('completes the shared connect modal after importing CLI accounts', async () => {

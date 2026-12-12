@@ -9,8 +9,6 @@ import {
   type ContractImpl,
   type Controller,
 } from '@emdash/wire/rpc';
-import type { EmdashAccountService } from '@core/features/account/node/services/emdash-account-service';
-import { createAccountWireController } from '@core/features/account/node/wire-controller';
 import type { AgentControlDispatcher } from '@core/features/agent-control/node/agent-control-dispatcher';
 import { createAgentControlWireController } from '@core/features/agent-control/node/wire-controller';
 import type { AgentLibraryService } from '@core/features/agent-library/node/agent-library-service';
@@ -111,10 +109,6 @@ import { createUsageStatsWireController } from '@core/features/usage-stats/node/
 import type { UsageOverviewSource } from '@core/features/usage/node/usage-overview';
 import { createUsageWireController } from '@core/features/usage/node/wire-controller';
 import {
-  createWaitlistWireController,
-  type WaitlistOperations,
-} from '@core/features/waitlist/node/wire-controller';
-import {
   createDesktopHostWireController,
   type DesktopHostControllerOperations,
 } from '@core/features/workbench/node/wire-controller';
@@ -160,7 +154,6 @@ import {
 import { createSshWireController } from '@core/services/ssh/node/controller';
 
 export type DesktopControllerContext = {
-  readonly accountService: EmdashAccountService;
   readonly agentDependencies: Omit<
     Parameters<typeof createAgentOperations>[0],
     'providerOverrideSettings'
@@ -233,7 +226,6 @@ export type DesktopControllerContext = {
   readonly updateOperations: UpdateOperations;
   readonly usage: UsageOverviewSource;
   readonly usageStats: UsageStatsService;
-  readonly waitlistOperations: WaitlistOperations;
   readonly workspaceIdentity: WorkspaceIdentityService;
   readonly workspacePlacement: WorkspacePlacementResolver;
   readonly workspaces: Omit<CreateWorkspacesWireControllerOptions, 'db' | 'mutations'>;
@@ -267,10 +259,6 @@ async function findOfficialAccount(
 
 export const desktopNodeControllers = {
   modelGateway: { create: ({ modelGateway }) => createModelGatewayWireController(modelGateway) },
-  account: {
-    create: ({ accountService, logger, telemetry }) =>
-      createAccountWireController(accountService, { logger, telemetry }),
-  },
   agents: {
     create: ({
       agentDependencies,
@@ -637,10 +625,6 @@ export const desktopNodeControllers = {
   },
   updates: {
     create: ({ updateOperations }) => createUpdatesWireController(updateOperations),
-  },
-  waitlist: {
-    create: ({ logger, waitlistOperations }) =>
-      createWaitlistWireController(waitlistOperations, logger),
   },
   host: {
     create: ({ hostOperations }) => createDesktopHostWireController(hostOperations),

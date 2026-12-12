@@ -15,6 +15,10 @@ import { desktopHostContract } from '@core/primitives/desktop-host/api/host-cont
 
 const calls = vi.hoisted(() => [] as string[]);
 
+vi.mock('electron', () => ({
+  app: { getPath: () => '/tmp', getAppPath: () => '/tmp', isPackaged: false },
+  shell: { openExternal: vi.fn() },
+}));
 vi.mock('@main/core/app/controller', () => ({
   appOperations: new Proxy(
     {},
@@ -48,9 +52,8 @@ vi.mock('@main/host/dev-perf/controller-operations', () => ({ createDevPerfOpera
 vi.mock('@main/host/file-logger', () => ({ writeRendererLogEntry: vi.fn() }));
 vi.mock('@main/host/tray', () => ({ setTrayVisible: vi.fn() }));
 vi.mock('@main/host/updates/controller-operations', () => ({ updateOperations: {} }));
-vi.mock('@main/host/waitlist/controller-operations', () => ({ waitlistOperations: {} }));
 vi.mock('@main/host/window', () => ({ applyNativeTheme: vi.fn() }));
-vi.mock('@main/lib/logger', () => ({ log: {} }));
+vi.mock('@main/lib/logger', () => ({ log: { child: () => ({}) } }));
 vi.mock('@main/lib/telemetry', () => ({ telemetryService: {} }));
 
 const { createDesktopWireOptions } = await import('./wiring');

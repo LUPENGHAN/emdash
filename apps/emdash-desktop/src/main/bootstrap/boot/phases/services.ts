@@ -18,12 +18,6 @@ import { runWithTimeout } from '@emdash/shared/scheduling';
 import { peek } from '@emdash/wire/state';
 import { and, eq, isNull } from 'drizzle-orm';
 import { app, Notification, powerMonitor } from 'electron';
-import { AccountAuthServerClient } from '@core/features/account/node/services/account-auth-server-client';
-import { AccountOAuthClient } from '@core/features/account/node/services/account-oauth-client';
-import type { AccountKVSchema } from '@core/features/account/node/services/account-session-store';
-import { AccountCredentialStore } from '@core/features/account/node/services/credential-store';
-import { createEmdashAccountService } from '@core/features/account/node/services/emdash-account-service';
-import { ProviderTokenDispatcher } from '@core/features/account/node/services/provider-token-dispatcher';
 import type { AgentCaller } from '@core/features/agent-control/api';
 import type { AgentControlDispatcher } from '@core/features/agent-control/node/agent-control-dispatcher';
 import { createAgentControlDispatcher } from '@core/features/agent-control/node/agent-control-dispatcher';
@@ -121,11 +115,6 @@ import {
   IntegrationDeviceFlowService,
   setIntegrationDeviceFlowService,
 } from '@core/features/integrations/node/integration-device-flow-service';
-import {
-  createEmdashOAuthRenewer,
-  EMDASH_OAUTH_CREDENTIAL_SOURCE,
-  IntegrationOAuthTokens,
-} from '@core/features/integrations/node/integration-oauth-tokens';
 import { migrateGitHubJsonCredentials } from '@core/features/integrations/node/migrations/github-json-credentials';
 import { LegacyIntegrationAccountsMigration } from '@core/features/integrations/node/migrations/legacy-integration-accounts';
 import { createIssueProviderRegistry } from '@core/features/issues/node/registry';
@@ -284,7 +273,6 @@ import {
 } from '@main/core/runtime/operations/session-cleanup';
 import { sweepSessionHygiene } from '@main/core/runtime/operations/session-hygiene';
 import { createDesktopSessionIntentStores } from '@main/core/runtime/session-intent-stores';
-import { executeOAuthFlow } from '@main/core/shared/oauth-flow';
 import { getTerminalColorEnv } from '@main/core/terminal-shell/color-env';
 import { createPickedFolderGit } from '@core/features/projects/node/operations/picked-folder-git';
 import { getGitExecutable, runLocalCommand } from '@main/core/utils/exec';
@@ -313,12 +301,10 @@ import { appScope } from '../../core/app-scope';
 import { runInBackground } from '../../core/background';
 import { step } from '../../core/phase';
 import { setCoreServiceInstances } from '../../core/service-instances';
-import { wireAccountTelemetry } from '../wiring';
 import type { DatabaseBundle } from './database';
 import type { InfrastructureBundle } from './infrastructure';
 
 export type ServicesBundle = {
-  readonly account: ReturnType<typeof createEmdashAccountService>;
   readonly automations: AutomationsService;
   readonly github: {
     cliImport: GitHubCliAccountImportService;
@@ -2342,27 +2328,6 @@ export async function bootServices(
     onIntegrationAccountsChanged
   );
   setIntegrationConnectionService(integrationConnections);
-  const accountService = createEmdashAccountService({
-    authServerClient: new AccountAuthServerClient(),
-    credentials: new AccountCredentialStore(plaintextSecrets, log),
-    keyValueStore: new AppDbKeyValueStore<AccountKVSchema>(db, 'account', log),
-    oauthClient: new AccountOAuthClient(executeOAuthFlow),
-    providerTokenDispatcher: new ProviderTokenDispatcher(
-      new IntegrationOAuthTokens(integrationConnections, log)
-    ),
-  });
-  integrationAccountStore.setRenewer(
-    EMDASH_OAUTH_CREDENTIAL_SOURCE,
-    createEmdashOAuthRenewer((provider, providerAccountId) =>
-      accountService.renewProviderToken(provider, providerAccountId)
-    )
-  );
-  // A renewal that failed under one Emdash account (e.g. "not linked") says
-  // nothing about the next one, so retry after every sign-in or sign-out.
-  const forgetEmdashRenewalFailures = () =>
-    integrationAccountStore.forgetRenewalFailures(EMDASH_OAUTH_CREDENTIAL_SOURCE);
-  accountService.on('accountChanged', forgetEmdashRenewalFailures);
-  accountService.on('accountCleared', forgetEmdashRenewalFailures);
   const integrationDeviceFlow = new IntegrationDeviceFlowService({
     connections: integrationConnections,
     logger: log,
@@ -2664,7 +2629,6 @@ export async function bootServices(
     repositories: githubRepositories,
   };
   setCoreServiceInstances({
-    account: accountService,
     appSettings: appSettingsService,
     notifications: notificationService,
     promptLibrary: promptLibraryService,
@@ -2682,7 +2646,6 @@ export async function bootServices(
     log.warn('telemetry init failed:', error);
   }
 
-  wireAccountTelemetry(accountService);
   projectSettingsService.initialize();
   pullRequestsRegistration.initialize();
   appService.initialize({
@@ -2847,7 +2810,6 @@ export async function bootServices(
     log.warn('session hygiene sweep failed', { error: String(error) });
   });
   return {
-    account: accountService,
     automations: automationsService,
     github: githubServices,
     gitlabRepositories,

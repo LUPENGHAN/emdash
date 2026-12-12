@@ -1,4 +1,3 @@
-import { accountContract, accountDomain } from '@core/features/account/api';
 import { agentControlContract, agentControlDomain } from '@core/features/agent-control/api';
 import { agentLibraryContract, agentLibraryDomain } from '@core/features/agent-library/api';
 import { agentsContract, agentsDomain } from '@core/features/agents/api';
@@ -40,7 +39,6 @@ import { terminalsContract, terminalsDomain } from '@core/features/terminals/api
 import { updatesContract, updatesDomain } from '@core/features/updates/api';
 import { usageStatsContract, usageStatsDomain } from '@core/features/usage-stats/api';
 import { usageContract, usageDomain } from '@core/features/usage/api/contract';
-import { waitlistContract, waitlistDomain } from '@core/features/waitlist/api/contract';
 import {
   lifecycleScriptsDomain,
   lifecycleScriptsWireContract,
@@ -71,7 +69,6 @@ export const desktopDomainContracts = {
   [modelGatewayDomain]: modelGatewayContract,
   [usageDomain]: usageContract,
   [usageStatsDomain]: usageStatsContract,
-  [accountDomain]: accountContract,
   [agentsDomain]: agentsContract,
   [appSettingsDomain]: appSettingsContract,
   [devPerfDomain]: devPerfContract,
@@ -115,6 +112,5 @@ export const desktopDomainContracts = {
   [hostsDomain]: hostsContract,
   [tasksDomain]: tasksWireContract,
   [updatesDomain]: updatesContract,
-  [waitlistDomain]: waitlistContract,
   [desktopHostDomain]: desktopHostContract,
 } as const;

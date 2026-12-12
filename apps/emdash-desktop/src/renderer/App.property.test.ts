@@ -21,18 +21,16 @@ import { App, HAS_SEEN_ONBOARDING } from './App';
 // - 7286d276bc (PR#1876), App.tsx part: the Settings menu item jumped out of onboarding into the
 //   workspace. AppMenuEvents is mocked here, so its "skip navigate on false" half is not covered.
 
-type Session = { isSignedIn: boolean };
 type Legacy = { hasImportSources: boolean; portStatus: string | null };
 type Query<T> = { data: T | undefined; isLoading: boolean };
 
 const h = vi.hoisted(() => ({
-  session: { data: undefined, isLoading: true } as { data: unknown; isLoading: boolean },
   legacy: { data: undefined, isLoading: true } as { data: unknown; isLoading: boolean },
   listeners: new Set<() => void>(),
   onOpenSettings: undefined as undefined | (() => boolean | void),
   onComplete: undefined as undefined | (() => void),
   passthrough: ({ children }: { children?: React.ReactNode }) => children ?? null,
-  useQuery: null as unknown as (which: 'session' | 'legacy') => {
+  useQuery: null as unknown as (which: 'legacy') => {
     data: unknown;
     isLoading: boolean;
   },
@@ -49,9 +47,6 @@ h.useQuery = (which) =>
 
 vi.mock('@emdash/ui/react/primitives', () => ({ Tooltip: { Provider: h.passthrough } }));
 vi.mock('@tanstack/react-query', () => ({ QueryClientProvider: h.passthrough }));
-vi.mock('@core/features/account/api/browser/useAccount', () => ({
-  useAccountSession: () => h.useQuery('session'),
-}));
 vi.mock('@core/features/legacy-port/api/browser/useLegacyPort', () => ({
   useLegacyPortStatus: () => h.useQuery('legacy'),
 }));
@@ -60,6 +55,12 @@ vi.mock('@core/features/integrations/api/browser/use-integration-account-events'
 }));
 vi.mock('@core/features/integrations/contributions/browser/integrations-provider', () => ({
   IntegrationsProvider: h.passthrough,
+}));
+vi.mock('@core/features/conversations/browser/resume-writing-watcher', () => ({
+  ResumeWritingWatcher: () => null,
+}));
+vi.mock('@core/features/localization/contributions/browser/ui-language', () => ({
+  UiLanguage: () => null,
 }));
 vi.mock('@core/features/terminals/browser/pty/pty-pool-provider', () => ({
   TerminalPoolProvider: h.passthrough,
@@ -104,13 +105,13 @@ vi.mock('./lib/providers/feature-flag-override-context', () => ({
   FeatureFlagProvider: h.passthrough,
 }));
 vi.mock('./lib/providers/theme-provider', () => ({ ThemeProvider: h.passthrough }));
+vi.mock('./lib/runtime/browser-host', () => ({ isBrowserHost: false }));
 
 // ── Model ────────────────────────────────────────────────────────────────────────────────
 
 interface Model {
   view: 'onboarding' | 'welcome' | 'workspace';
   steps: string[] | null;
-  session: Query<Session>;
   legacy: Query<Legacy>;
 }
 
@@ -118,28 +119,22 @@ interface Real {
   container: HTMLElement;
 }
 
-function stepsFor(session: Session | undefined, legacy: Legacy | undefined): string[] {
+function stepsFor(legacy: Legacy | undefined): string[] {
   const steps: string[] = [];
-  if (!session?.isSignedIn) steps.push('sign-in');
   if (legacy?.hasImportSources && !legacy.portStatus) steps.push('import');
   return steps;
 }
 
 function settle(model: Model) {
-  // The step list is computed once, when both queries have first resolved during onboarding.
-  if (
-    model.view === 'onboarding' &&
-    model.steps === null &&
-    !model.session.isLoading &&
-    !model.legacy.isLoading
-  ) {
-    model.steps = stepsFor(model.session.data, model.legacy.data);
+  // The step list is computed once, when the legacy query first resolves during onboarding.
+  if (model.view === 'onboarding' && model.steps === null && !model.legacy.isLoading) {
+    model.steps = stepsFor(model.legacy.data);
   }
 }
 
 function expectAgreement(model: Model, real: Real) {
   const shown = real.container.querySelector('[data-view]');
-  const loading = model.session.isLoading || model.legacy.isLoading;
+  const loading = model.legacy.isLoading;
   if (loading || (model.view === 'onboarding' && model.steps === null)) {
     expect(shown).toBeNull();
     return;
@@ -154,25 +149,8 @@ function expectAgreement(model: Model, real: Real) {
 }
 
 function publish(model: Model) {
-  h.session = { ...model.session };
   h.legacy = { ...model.legacy };
   for (const listener of [...h.listeners]) listener();
-}
-
-class SetSession implements fc.Command<Model, Real> {
-  constructor(readonly data: Session | undefined) {}
-  check() {
-    return true;
-  }
-  run(model: Model, real: Real) {
-    model.session = { data: this.data, isLoading: false };
-    act(() => publish(model));
-    settle(model);
-    expectAgreement(model, real);
-  }
-  toString() {
-    return `session(${JSON.stringify(this.data)})`;
-  }
 }
 
 class SetLegacy implements fc.Command<Model, Real> {
@@ -224,7 +202,6 @@ class FinishOnboarding implements fc.Command<Model, Real> {
   }
 }
 
-const session = fc.option(fc.record({ isSignedIn: fc.boolean() }), { nil: undefined, freq: 6 });
 const legacy = fc.option(
   fc.record({
     hasImportSources: fc.boolean(),
@@ -263,7 +240,6 @@ describe('App onboarding gate', () => {
         fc.property(
           fc.commands(
             [
-              session.map((d) => new SetSession(d)),
               legacy.map((d) => new SetLegacy(d)),
               fc.constant(new MenuSettings()),
               fc.constant(new FinishOnboarding()),
@@ -272,7 +248,6 @@ describe('App onboarding gate', () => {
           ),
           (cmds) => {
             localStorage.removeItem(HAS_SEEN_ONBOARDING);
-            h.session = { data: undefined, isLoading: true };
             h.legacy = { data: undefined, isLoading: true };
             h.onOpenSettings = undefined;
             h.onComplete = undefined;
@@ -283,7 +258,6 @@ describe('App onboarding gate', () => {
             const model: Model = {
               view: 'onboarding',
               steps: null,
-              session: { data: undefined, isLoading: true },
               legacy: { data: undefined, isLoading: true },
             };
             try {
