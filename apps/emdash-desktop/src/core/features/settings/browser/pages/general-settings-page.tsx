@@ -9,8 +9,6 @@ import {
   IncludeIssueContextByDefaultRow,
   PreserveTaskNameCapitalizationRow,
 } from '../components/TaskSettingsRows';
-import TelemetryCard from '../components/TelemetryCard';
-import { UpdateCard } from '../components/UpdateCard';
 
 export function GeneralSettingsPage() {
   return (
@@ -19,12 +17,8 @@ export function GeneralSettingsPage() {
         sticky
         draggable
         title="General"
-        description="Manage app updates and task preferences."
+        description="Manage notifications and task preferences."
       />
-      <SettingsSection title="App">
-        <UpdateCard />
-        <TelemetryCard />
-      </SettingsSection>
       <SettingsSection title="Notifications" bare>
         <NotificationSettingsCard />
       </SettingsSection>

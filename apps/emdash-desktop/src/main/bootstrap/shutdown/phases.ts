@@ -6,9 +6,7 @@ import { acpAgentStatusBridge } from '@main/core/acp/agent-status-bridge';
 import { agentStatusService } from '@main/core/agent-status/agent-status-service';
 import { tuiAgentStatusBridge } from '@main/core/agent-status/tui-agent-status-bridge';
 import { closeAppDb } from '@main/db/instance';
-import { updateService } from '@main/host/updates/update-service';
 import { log } from '@main/lib/logger';
-import { telemetryService } from '@main/lib/telemetry';
 import { appScope } from '../core/app-scope';
 import { runPhase, type Phase } from '../core/phase';
 import { disposeNotificationService } from '../core/service-instances';
@@ -57,10 +55,6 @@ function criticalPhases(services: QuitCleanupServices): Phase<void>[] {
       run: () => appScope.dispose(),
     },
     {
-      name: 'telemetry-service',
-      run: () => telemetryService.dispose(),
-    },
-    {
       name: 'database',
       run: () => closeAppDb(),
     },
@@ -92,10 +86,8 @@ function bestEffortPhases(services: QuitCleanupServices): Phase<void>[] {
 export async function runQuitCleanup(): Promise<void> {
   const services = cleanupServices;
   if (!services) throw new Error('Quit cleanup services were not configured');
-  telemetryService.capture('app_closed');
 
   services.automations.stop();
-  updateService.dispose();
   disposeNotificationService();
   services.pullRequests.dispose();
 

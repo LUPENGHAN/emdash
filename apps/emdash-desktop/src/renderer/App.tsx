@@ -21,7 +21,6 @@ import { WelcomeScreen } from './app/welcome';
 import { Workspace } from './app/workspace';
 import { WorkspaceViewProvider } from './lib/layout/provider';
 import { ModalRenderer } from './lib/modal/modal-renderer';
-import { FeatureFlagProvider } from './lib/providers/feature-flag-override-context';
 import { ThemeProvider } from './lib/providers/theme-provider';
 import { isBrowserHost } from './lib/runtime/browser-host';
 
@@ -137,9 +136,7 @@ function AppContent() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <FeatureFlagProvider>
-        <AppContent />
-      </FeatureFlagProvider>
+      <AppContent />
     </QueryClientProvider>
   );
 }

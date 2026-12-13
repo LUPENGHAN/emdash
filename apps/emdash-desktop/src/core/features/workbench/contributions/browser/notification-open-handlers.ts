@@ -4,7 +4,6 @@ import { useEffect } from 'react';
 import { conversationTabKind } from '@core/features/conversations/api/browser/conversation-tab-kind';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
-import { getUpdateStore } from '@core/features/updates/contributions/app-stores';
 import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 import { registerNotificationOpenHandler } from '@core/primitives/notifications/browser/open-handlers';
@@ -55,11 +54,7 @@ export function useRegisterNotificationOpenHandlers(): void {
       })
     );
 
-    scope.add(
-      registerNotificationOpenHandler('update', () => {
-        void getUpdateStore().install();
-      })
-    );
+    scope.add(registerNotificationOpenHandler('update', () => {}));
     scope.add(registerNotificationOpenHandler('none', () => {}));
 
     return () => {

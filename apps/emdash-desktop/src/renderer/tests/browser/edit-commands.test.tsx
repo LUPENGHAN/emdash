@@ -141,6 +141,5 @@ describe('Edit menu Undo and Redo', () => {
   it('maps the desktop host menu events to the commands', () => {
     expect(editCommandForHostEvent({ type: 'menu-undo' })).toBe('undo');
     expect(editCommandForHostEvent({ type: 'menu-redo' })).toBe('redo');
-    expect(editCommandForHostEvent({ type: 'menu-check-for-updates' })).toBeNull();
   });
 });

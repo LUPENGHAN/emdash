@@ -24,7 +24,6 @@ import {
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
 import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
 import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
-import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { AppDb } from '@core/services/app-db/node/db';
 import {
   prepareTerminalFiles,
@@ -79,7 +78,6 @@ export type CreateConversationsWireControllerOptions = Readonly<{
   }) => Promise<NonNullable<ConversationsAcpStartInput['extraMcpServers']>>;
   logger: Logger;
   projects: Pick<ProjectAttachmentManager, 'requireAttached'>;
-  telemetry: TelemetryService;
   taskSessions: Pick<TaskSessionManager, 'getTask'>;
   withCompensation: CompensationRunner;
   hostIsReachable: (hostRef: SerializedHostRef) => boolean;
@@ -125,12 +123,11 @@ export function createConversationsWireController(
         options.sessionLaunchContexts,
         prepareLaunch && ((input) => prepareLaunch({ ...input, synchronizeSkills: false }))
       ));
-  const hooks = options.hooks ?? createDefaultRuntimeHooks(options);
+  const hooks = options.hooks ?? createDefaultRuntimeHooks();
   const configurationChanges = createKeyedLanes();
   const conversationOperations = createConversationOperations({
     db: options.db,
     taskSessions: options.taskSessions,
-    telemetry: options.telemetry,
     withCompensation: options.withCompensation,
     runtimes: options.runtimes,
     hostIsReachable: options.hostIsReachable,
@@ -498,23 +495,9 @@ export function createConversationsWireController(
   });
 }
 
-function createDefaultRuntimeHooks(
-  options: Pick<CreateConversationsWireControllerOptions, 'telemetry'>
-): ConversationRuntimeHooks {
-  const { telemetry } = options;
+function createDefaultRuntimeHooks(): ConversationRuntimeHooks {
   return {
-    // Recency is a host fact now: the runtime's activity report feeds
-    // `lastSessionActivityAt` and convergence caches it — only telemetry stays client-side.
-    async recordTuiInput(target) {
-      if (target.providerId) {
-        telemetry.capture('agent_run_started', {
-          provider: target.providerId,
-          project_id: target.projectId,
-          task_id: target.taskId,
-          conversation_id: target.conversationId,
-        });
-      }
-    },
+    async recordTuiInput() {},
   };
 }
 

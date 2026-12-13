@@ -12,7 +12,6 @@ import { createSshService } from '@main/bootstrap/core/ssh-service-factory';
 import { getDesktopClientId } from '@main/core/runtime/desktop-client-id';
 import { encryptedAppSecretsStore } from '@main/host/secrets/encrypted-app-secrets-store';
 import { log } from '@main/lib/logger';
-import { telemetryService } from '@main/lib/telemetry';
 import { appScope } from '../../core/app-scope';
 import type { DatabaseBundle } from './database';
 
@@ -29,7 +28,6 @@ export async function bootInfrastructure(database: DatabaseBundle): Promise<Infr
     prepareCredentials: (id, credentials) =>
       encryptedAppSecretsStore.prepareChanges(sshCredentialChanges(id, credentials)),
     logger: log,
-    telemetry: telemetryService,
   });
   const hostSettings = await database.appSettings.get('remoteMachine');
   const clientId = await getDesktopClientId();

@@ -12,7 +12,7 @@ import { createProductionSshConnectConfigResolver } from '@core/services/ssh/nod
 import { SshConnectionsModel } from '@core/services/ssh/node/connections-model';
 import type { SshCredentialService } from '@core/services/ssh/node/credentials/ssh-credential-service';
 import { SshConnectionManager } from '@core/services/ssh/node/lifecycle/ssh-connection-manager';
-import { SshService, type SshServiceDeps } from '@core/services/ssh/node/ssh-service';
+import { SshService } from '@core/services/ssh/node/ssh-service';
 
 export interface CreateSshServiceDeps {
   scope: Scope;
@@ -20,7 +20,6 @@ export interface CreateSshServiceDeps {
   credentials: SshCredentialService;
   prepareCredentials: MachinesServiceDeps['prepareCredentials'];
   logger: Logger;
-  telemetry: SshServiceDeps['telemetry'];
 }
 
 export function createSshService(deps: CreateSshServiceDeps): SshServiceHandle {
@@ -40,7 +39,6 @@ export function createSshService(deps: CreateSshServiceDeps): SshServiceHandle {
     resolveConnectConfig,
     parseSshConfigFile,
     resolveSshConfig,
-    telemetry: deps.telemetry,
     log: deps.logger,
   });
   const machines = new MachinesService({

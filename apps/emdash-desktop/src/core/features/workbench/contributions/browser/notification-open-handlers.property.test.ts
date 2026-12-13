@@ -32,10 +32,6 @@ vi.mock('@core/features/workbench/api/browser/task-composition-selectors', () =>
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: { get: mocks.getConversations },
 }));
-vi.mock('@core/features/updates/contributions/app-stores', () => ({
-  getUpdateStore: () => ({ install: vi.fn() }),
-}));
-
 /** The tab kind each conversation type renders in. */
 const TAB_KIND: Record<'acp' | 'pty', 'acp-chat' | 'conversation'> = {
   acp: 'acp-chat',

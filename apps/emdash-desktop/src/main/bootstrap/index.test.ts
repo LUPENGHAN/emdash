@@ -46,7 +46,6 @@ vi.mock('./core/boot-guard', () => ({
   takeNormalStartRequest: mocks.takeNormalStartRequest,
   writeBootingMarker: vi.fn(),
 }));
-vi.mock('@main/lib/telemetry', () => ({ telemetryService: { capture: vi.fn() } }));
 vi.mock('./boot/preflight', () => ({ runBootPreflight: vi.fn(async () => {}) }));
 vi.mock('./boot/phases/window', () => ({ bootWindow: mocks.bootWindow }));
 vi.mock('./boot', () => ({ finishBoot: mocks.finishBoot }));

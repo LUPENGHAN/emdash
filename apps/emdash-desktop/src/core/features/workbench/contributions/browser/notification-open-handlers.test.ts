@@ -28,10 +28,6 @@ vi.mock('@core/features/conversations/api/browser/stores/conversation-registry',
   conversationRegistry: { get: mocks.getConversations },
 }));
 
-vi.mock('@core/features/updates/contributions/app-stores', () => ({
-  getUpdateStore: () => ({ install: vi.fn() }),
-}));
-
 const target = {
   kind: 'task' as const,
   projectId: 'project-1',

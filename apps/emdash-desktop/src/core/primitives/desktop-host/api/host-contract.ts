@@ -94,7 +94,6 @@ export type DesktopHostEvent =
   /** `popoutId`: the pop-out window in front when the menu fired; absent for the main one. */
   | { type: 'menu-command'; commandId: string; popoutId?: string }
   | { type: 'popout-returns-pending' }
-  | { type: 'menu-check-for-updates' }
   | { type: 'menu-undo' }
   | { type: 'menu-redo' }
   | {

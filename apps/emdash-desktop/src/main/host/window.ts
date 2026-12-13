@@ -20,7 +20,6 @@ import {
 import { registerExternalLinkHandlers } from '@main/host/externalLinks';
 import { COMPUTER_WINDOW_QUERY, takeWindowServer } from '@main/host/remote-client/window-launcher';
 import { log } from '@main/lib/logger';
-import { telemetryService } from '@main/lib/telemetry';
 import { APP_ORIGIN } from './protocol';
 import {
   isUsableBounds,
@@ -244,17 +243,10 @@ export function createMainWindow(): BrowserWindow {
     });
   });
 
-  // Track window focus for telemetry
   mainWindow.on('focus', () => {
-    telemetryService.capture('app_window_focused');
     if (typeof mainWindow?.setWindowButtonVisibility === 'function') {
       mainWindow.setWindowButtonVisibility(true);
     }
-    void telemetryService.checkAndReportDailyActiveUser();
-  });
-
-  mainWindow.on('blur', () => {
-    telemetryService.capture('app_window_unfocused');
   });
 
   mainWindow.on('close', (event) => {

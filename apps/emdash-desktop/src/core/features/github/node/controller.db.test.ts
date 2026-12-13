@@ -12,7 +12,6 @@ describe('GitHub authentication shared connection lifecycle', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     fixture = await openRegistryFixture('empty', {
-      telemetry: { capture },
       onAccountsChanged: accountsChanged,
     });
   });

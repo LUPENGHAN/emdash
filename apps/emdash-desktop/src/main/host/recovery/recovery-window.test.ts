@@ -61,27 +61,12 @@ vi.mock('electron', () => {
     },
   };
 });
-vi.mock('@core/features/updates/node', () => ({
-  updateEvents: {
-    resolve: () => ({ subscribe: mocks.subscribe }),
-  },
-}));
 vi.mock('@main/bootstrap/core/boot-guard', () => ({
   clearBootFailureMarker: mocks.clearBootFailureMarker,
   requestNormalStart: mocks.requestNormalStart,
 }));
 vi.mock('@main/host/file-logger', () => ({
   getLogFilePath: () => '/tmp/emdash.log',
-}));
-vi.mock('@main/host/updates/update-service', () => ({
-  updateService: {
-    checkForUpdates: mocks.checkForUpdates,
-    downloadUpdate: mocks.downloadUpdate,
-    getState: () => ({ status: 'idle' }),
-    initialize: mocks.initialize,
-    isActive: true,
-    quitAndInstall: mocks.quitAndInstall,
-  },
 }));
 vi.mock('@main/lib/logger', () => ({
   log: { warn: vi.fn() },
@@ -99,23 +84,12 @@ it('dispatches every recovery navigation action in the main process', async () =
     expect(preventDefault).toHaveBeenCalledOnce();
   };
 
-  await navigate('check');
-  await vi.waitFor(() => expect(mocks.checkForUpdates).toHaveBeenCalledOnce());
-
-  await navigate('download');
-  await vi.waitFor(() => expect(mocks.downloadUpdate).toHaveBeenCalledOnce());
-
-  await navigate('install');
-  await vi.waitFor(() => expect(mocks.quitAndInstall).toHaveBeenCalledOnce());
-
   await navigate('open-logs');
   await vi.waitFor(() => expect(mocks.showItemInFolder).toHaveBeenCalledWith('/tmp/emdash.log'));
 
   await navigate('restart');
   await vi.waitFor(() => expect(mocks.relaunch).toHaveBeenCalledOnce());
-  // "Try again" keeps the failure count; only installing an update clears it.
   expect(mocks.requestNormalStart).toHaveBeenCalledOnce();
-  expect(mocks.clearBootFailureMarker).toHaveBeenCalledOnce();
   expect(mocks.exit).toHaveBeenCalledWith(0);
 
   await navigate('quit');

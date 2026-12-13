@@ -131,7 +131,6 @@ describe('deleteProject ends the deleted project’s sessions in workspaces it k
         killTerminals: (db, scope, context, targets) =>
           killLifecycleTerminalSessions(sessions, db, scope, context, targets),
       },
-      telemetry: { capture: vi.fn() },
     };
 
     expect((await deleteProject(dependencies, 'a')).success).toBe(true);

@@ -62,12 +62,8 @@ vi.mock('@main/core/agent-status/tui-agent-status-bridge', () => ({
   tuiAgentStatusBridge: { dispose: step('tui-bridge') },
 }));
 vi.mock('@main/db/instance', () => ({ closeAppDb: step('database') }));
-vi.mock('@main/host/updates/update-service', () => ({ updateService: { dispose: vi.fn() } }));
 vi.mock('@main/lib/logger', () => ({
   log: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() },
-}));
-vi.mock('@main/lib/telemetry', () => ({
-  telemetryService: { capture: vi.fn(), dispose: step('telemetry') },
 }));
 vi.mock('../core/app-scope', () => ({ appScope: { dispose: step('app-scope') } }));
 vi.mock('../core/service-instances', () => ({ disposeNotificationService: vi.fn() }));
@@ -81,11 +77,10 @@ const CRITICAL = [
   'projects-release',
   'runtimes',
   'app-scope',
-  'telemetry',
   'database',
   'editor-buffers',
 ] as const;
-const ORDERED = ['projects-release', 'runtimes', 'app-scope', 'telemetry', 'database'];
+const ORDERED = ['projects-release', 'runtimes', 'app-scope', 'database'];
 const outcome = fc.constantFrom('ok-sync', 'ok-async', 'throws', 'rejects');
 // Index of the critical step that never finishes, or -1 (most runs) when every step finishes.
 const hangAt = fc.oneof(

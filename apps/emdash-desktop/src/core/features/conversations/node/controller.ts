@@ -1,7 +1,6 @@
 import type { SerializedHostRef } from '@emdash/core/primitives/host/api';
 import type { ConversationsRuntimeBroker } from '@core/features/conversations/api/runtime-adapter';
 import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
-import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { AppDb } from '@core/services/app-db/node/db';
 import {
   listConversationCompactedSegments,
@@ -33,28 +32,26 @@ import { listConversationSubagents, readConversationSubagentTranscript } from '.
 
 export function createConversationOperations(dependencies: {
   db: AppDb;
-  telemetry: TelemetryService;
   taskSessions: Pick<TaskSessionManager, 'getTask'>;
   withCompensation: CompensationRunner;
   runtimes: ConversationsRuntimeBroker;
   hostIsReachable: (hostRef: SerializedHostRef) => boolean;
   workspaceIdentity: ConversationWorkspaceIdentityResolver;
 }) {
-  const { db, telemetry, withCompensation } = dependencies;
+  const { db, withCompensation } = dependencies;
   return {
     getConversations: () => getConversations(db),
     createConversation: (params: Parameters<typeof createConversation>[0]) =>
       createConversation(params, {
         db,
         taskSessions: dependencies.taskSessions,
-        telemetry,
         withCompensation,
         runtimes: dependencies.runtimes,
         hostIsReachable: dependencies.hostIsReachable,
         workspaceIdentity: dependencies.workspaceIdentity,
       }),
     deleteConversation: (projectId: string, taskId: string, conversationId: string) =>
-      deleteConversation(db, dependencies.runtimes, projectId, taskId, conversationId, telemetry),
+      deleteConversation(db, dependencies.runtimes, projectId, taskId, conversationId),
     hydrateConversation: (
       projectId: string,
       taskId: string,
@@ -67,7 +64,6 @@ export function createConversationOperations(dependencies: {
         projectId,
         taskId,
         conversationId,
-        telemetry,
         initialSize
       ),
     dehydrateConversation: (projectId: string, taskId: string, conversationId: string) =>
@@ -108,6 +104,6 @@ export function createConversationOperations(dependencies: {
     linkConversationToTask: (input: Parameters<typeof linkConversationToTask>[1]) =>
       linkConversationToTask(db, input),
     deleteHostConversation: (conversationId: string) =>
-      deleteHostConversation(db, dependencies.runtimes, conversationId, telemetry),
+      deleteHostConversation(db, dependencies.runtimes, conversationId),
   };
 }

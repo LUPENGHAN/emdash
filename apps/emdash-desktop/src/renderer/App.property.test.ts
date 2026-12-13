@@ -102,7 +102,6 @@ vi.mock('./app/workspace', () => ({
 vi.mock('./lib/layout/provider', () => ({ WorkspaceViewProvider: h.passthrough }));
 vi.mock('./lib/modal/modal-renderer', () => ({ ModalRenderer: () => null }));
 vi.mock('./lib/providers/feature-flag-override-context', () => ({
-  FeatureFlagProvider: h.passthrough,
 }));
 vi.mock('./lib/providers/theme-provider', () => ({ ThemeProvider: h.passthrough }));
 vi.mock('./lib/runtime/browser-host', () => ({ isBrowserHost: false }));

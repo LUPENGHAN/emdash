@@ -287,7 +287,7 @@ describe('desktop conversation mirror', () => {
         };
         if (source !== 'host') {
           for (const f of [fixture, oracle]) {
-            await deleteConversation(f.db, runtimes, 'p', 't', 'a', { capture: vi.fn() });
+            await deleteConversation(f.db, runtimes, 'p', 't', 'a');
           }
         }
         if (!reachable) {

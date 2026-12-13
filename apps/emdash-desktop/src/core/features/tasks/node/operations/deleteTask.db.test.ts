@@ -167,7 +167,6 @@ describe('deleteTask', () => {
     const mementos = {
       deleteBySubject: vi.fn(async () => ({ success: true as const, data: undefined })),
     };
-    const telemetry = { capture: vi.fn() };
     const evictFileSearchRoot = vi.fn();
     const forgetEditorBuffers = vi.fn();
     const dependencies: TaskDeletionDependencies = {
@@ -175,7 +174,6 @@ describe('deleteTask', () => {
       runtimes,
       sessionCleanup,
       getMementosRuntimeClient: async () => mementos as unknown as MementosRuntimeClient,
-      telemetry,
       evictFileSearchRoot,
       forgetEditorBuffers,
     };
@@ -183,7 +181,6 @@ describe('deleteTask', () => {
       dependencies,
       sessionCleanup,
       mementos,
-      telemetry,
       evictFileSearchRoot,
       forgetEditorBuffers,
     };
@@ -192,7 +189,7 @@ describe('deleteTask', () => {
   it('deletes desktop rows immediately and removes the worktree through the verb when reachable', async () => {
     await seedTask();
     const { registry, runtimes } = makeRuntimes();
-    const { dependencies, telemetry, mementos } = makeDependencies(runtimes);
+    const { dependencies, mementos } = makeDependencies(runtimes);
 
     const result = await deleteTask(dependencies, { taskId: 'task-1' });
 
@@ -205,10 +202,6 @@ describe('deleteTask', () => {
     });
     expect(createWorkspaceRegistry(fixture.db).getLive('workspace-1')).toBeUndefined();
     expect(mementos.deleteBySubject).toHaveBeenCalled();
-    expect(telemetry.capture).toHaveBeenCalledWith('task_deleted', {
-      project_id: 'project-1',
-      task_id: 'task-1',
-    });
   });
 
   // f3ef7588f0: deleting an SSH task's worktree evicted the path from the local
@@ -304,7 +297,7 @@ describe('deleteTask', () => {
       success: false,
       error: { type: 'remove-failed', message: 'Directory not empty' },
     } as never);
-    const { dependencies, telemetry, forgetEditorBuffers } = makeDependencies(runtimes);
+    const { dependencies, forgetEditorBuffers } = makeDependencies(runtimes);
 
     const result = await deleteTask(dependencies, { taskId: 'task-1', deleteBranch: true });
 
@@ -314,7 +307,6 @@ describe('deleteTask', () => {
     expect(result.error.type).toBe(WORKTREE_NOT_REMOVED);
     expect(result.error.message).toContain('Directory not empty');
     expect(await fixture.db.select().from(tasks).where(eq(tasks.id, 'task-1'))).toHaveLength(0);
-    expect(telemetry.capture).toHaveBeenCalledWith('task_deleted', expect.anything());
     // The workspace row stays live, so the removal can be retried from the workspaces view.
     expect(createWorkspaceRegistry(fixture.db).getLive('workspace-1')).toBeDefined();
   });

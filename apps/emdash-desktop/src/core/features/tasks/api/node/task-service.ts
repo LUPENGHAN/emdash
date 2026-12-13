@@ -52,7 +52,6 @@ import type {
   RenameTaskSuccess,
   Task,
 } from '@core/primitives/tasks/api';
-import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import { compileWorktreeGitPlan } from '@core/primitives/workspaces/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
@@ -650,24 +649,14 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
     };
   }
 
-  async archiveTask(
-    projectId: string,
-    taskId: string,
-    telemetry: Pick<TelemetryService, 'capture'>
-  ): Promise<void> {
+  async archiveTask(projectId: string, taskId: string): Promise<void> {
     const [task] = await this.dependencies.db
       .select({ projectId: tasks.projectId })
       .from(tasks)
       .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)))
       .limit(1);
     if (task && task.projectId !== projectId) throw new Error('Project was not found.');
-    await archiveTask(
-      this.dependencies.db,
-      this.dependencies.sessions,
-      projectId,
-      taskId,
-      telemetry
-    );
+    await archiveTask(this.dependencies.db, this.dependencies.sessions, projectId, taskId);
     this._hooks.callHookBackground('task:archived', taskId, projectId);
   }
 
@@ -686,12 +675,8 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
     return result;
   }
 
-  async updateLinkedIssue(
-    taskId: string,
-    issue: LinkedIssue | undefined,
-    telemetry: Pick<TelemetryService, 'capture'>
-  ): Promise<void> {
-    const task = await updateLinkedIssue(this.dependencies.db, taskId, issue, telemetry);
+  async updateLinkedIssue(taskId: string, issue: LinkedIssue | undefined): Promise<void> {
+    const task = await updateLinkedIssue(this.dependencies.db, taskId, issue);
     if (task) this._hooks.callHookBackground('task:updated', task);
   }
 
@@ -710,12 +695,8 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
   }
 
   // Operations with no hook — thin pass-throughs
-  updateTaskStatus(
-    taskId: string,
-    status: Parameters<typeof updateTaskStatus>[2],
-    telemetry: Pick<TelemetryService, 'capture'>
-  ) {
-    return updateTaskStatus(this.dependencies.db, taskId, status, telemetry);
+  updateTaskStatus(taskId: string, status: Parameters<typeof updateTaskStatus>[2]) {
+    return updateTaskStatus(this.dependencies.db, taskId, status);
   }
   setTaskPinned = (taskId: string, isPinned: boolean) =>
     setTaskPinned(this.dependencies.db, taskId, isPinned);

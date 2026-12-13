@@ -153,8 +153,7 @@ function testWire() {
         },
         projectId,
         taskId,
-        conversationId,
-        { capture() {} }
+        conversationId
       ),
     getConversationsForTask: async ({ projectId, taskId }) => {
       await listGate;

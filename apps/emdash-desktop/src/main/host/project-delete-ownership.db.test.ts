@@ -133,7 +133,6 @@ function makeDependencies(sqlite: Sqlite, db: Fixture['db'], disk: Set<string>, 
       killAcp: async () => hook(),
       killTerminals: async () => {},
     },
-    telemetry: { capture: vi.fn() },
   };
   return { dependencies, deleteWorktree: client.workspaceRegistry.deleteWorktree };
 }

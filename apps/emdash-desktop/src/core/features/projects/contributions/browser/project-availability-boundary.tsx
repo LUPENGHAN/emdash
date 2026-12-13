@@ -11,7 +11,6 @@ import {
 } from '@core/features/projects/browser/components/project-availability-banner';
 import { useConfirmDeleteProject } from '@core/features/projects/contributions/browser/use-confirm-delete-project';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
-import { getUpdateStore } from '@core/features/updates/contributions/app-stores';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 
@@ -58,7 +57,6 @@ export const ProjectAvailabilityBoundary = observer(function ProjectAvailability
         diagnostics: openHostDetails,
         'update-client': () => {
           navigate(settingsViewDef({ tab: 'general' }));
-          void getUpdateStore().check();
         },
         'relink-project': () => openRelinkProject({ projectId }),
         'remove-project': () =>

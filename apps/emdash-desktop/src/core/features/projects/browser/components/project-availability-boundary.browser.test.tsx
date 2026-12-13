@@ -30,10 +30,6 @@ vi.mock('@core/manifests/browser/modal-api', () => ({
   useOpenModal: () => mocks.openRelinkProject,
 }));
 
-vi.mock('@core/features/updates/contributions/app-stores', () => ({
-  getUpdateStore: () => ({ check: vi.fn() }),
-}));
-
 vi.mock('@core/features/settings/contributions/views', () => ({
   settingsViewDef: (params: unknown) => ({ id: 'settings', params }),
 }));

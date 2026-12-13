@@ -6,7 +6,6 @@ import { mapConversationRowToConversation } from '@core/features/conversations/a
 import { resolveTask } from '@core/features/projects/api/node/utils';
 import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
 import type { Conversation } from '@core/primitives/conversations/api';
-import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { AppDb } from '@core/services/app-db/node/db';
 
 type LaunchTuiConversationDb = Pick<AppDb, 'select' | 'update'>;
@@ -18,7 +17,6 @@ export type LaunchTuiConversationInput = {
   initialSize?: { cols: number; rows: number };
   promptPrefix?: string;
   database: LaunchTuiConversationDb;
-  telemetry: Pick<TelemetryService, 'capture'>;
   taskSessions: Pick<TaskSessionManager, 'getTask'>;
 };
 
@@ -36,7 +34,6 @@ export async function launchTuiConversation({
   initialSize,
   promptPrefix,
   database,
-  telemetry,
   taskSessions,
 }: LaunchTuiConversationInput): Promise<LaunchTuiConversationResult> {
   return launchMutex.runExclusive(conversationId, async () => {
@@ -75,15 +72,6 @@ export async function launchTuiConversation({
       initialPrompt:
         initialPrompt && promptPrefix ? `${promptPrefix}\n\n${initialPrompt}` : initialPrompt,
     });
-
-    if (launched.outcome !== 'attached') {
-      telemetry.capture('agent_run_started', {
-        provider: conversation.providerId,
-        project_id: conversation.projectId,
-        task_id: conversation.taskId,
-        conversation_id: conversation.id,
-      });
-    }
 
     // The resume handle is host truth now: the TUI runtime reports the emdash-chosen
     // handle (or a hook-captured native id) into the index at spawn, and convergence

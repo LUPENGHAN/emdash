@@ -144,7 +144,6 @@ describe('deleteProject', () => {
     const pullRequests = { deleteProjectData: vi.fn(async () => {}) };
     const requirements = { removeProject: vi.fn(async () => {}) };
     const memory = { removeProject: vi.fn(async () => {}) };
-    const telemetry = { capture: vi.fn() };
     const dependencies: ProjectDeletionDependencies = {
       db: fixture.db,
       runtimes,
@@ -156,7 +155,6 @@ describe('deleteProject', () => {
       requirements,
       memory,
       sessionCleanup,
-      telemetry,
     };
     return {
       dependencies,
@@ -167,7 +165,6 @@ describe('deleteProject', () => {
       requirements,
       memory,
       sessionCleanup,
-      telemetry,
     };
   }
 
@@ -200,7 +197,6 @@ describe('deleteProject', () => {
       pullRequests,
       requirements,
       memory,
-      telemetry,
     } = makeDependencies(runtimes);
     projectsManager.invalidate.mockImplementationOnce(async () => {
       const [tombstoned] = await fixture.db
@@ -238,13 +234,6 @@ describe('deleteProject', () => {
       registry.deleteWorktree.mock.invocationCallOrder[0]!
     );
     expect(automations.removeProjectDeployments).toHaveBeenCalledWith('project-1', LOCAL_HOST_REF);
-    expect(telemetry.capture).toHaveBeenCalledWith('project_deleted', {
-      project_id: 'project-1',
-    });
-    expect(telemetry.capture).toHaveBeenCalledWith('task_deleted', {
-      project_id: 'project-1',
-      task_id: 'task-1',
-    });
   });
 
   it('cascades workspace deletion tombstones against an unreachable host and pokes the sweep', async () => {

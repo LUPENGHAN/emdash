@@ -32,7 +32,6 @@ describe('createSshService', () => {
       credentials,
       prepareCredentials: () => () => {},
       logger,
-      telemetry: { capture: vi.fn() },
     });
 
     expect(handle.ssh).toBeDefined();

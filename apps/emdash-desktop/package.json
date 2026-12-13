@@ -87,7 +87,6 @@
     "cronstrue": "^3.14.0",
     "diff": "9.0.0",
     "drizzle-orm": "^0.45.4",
-    "electron-updater": "^6.8.11",
     "human-id": "^4.1.2",
     "ignore": "^5.3.1",
     "jsonc-parser": "^3.3.1",

@@ -70,7 +70,6 @@ describe('counterexample P1b: project delete with an attached automation', () =>
         killAcp: vi.fn(),
         killTerminals: vi.fn(),
       } as never,
-      telemetry: { capture: vi.fn() },
     };
 
     const outcome = await deleteProject(dependencies, 'project-1').then(

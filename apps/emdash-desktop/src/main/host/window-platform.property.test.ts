@@ -96,13 +96,9 @@ vi.mock('@main/host/browser/browser-webcontents-registry', () => ({
   browserWebContentsRegistry: {},
 }));
 vi.mock('@main/lib/logger', () => ({ log: { info: vi.fn(), warn: vi.fn() } }));
-vi.mock('@main/lib/telemetry', () => ({
-  telemetryService: { capture: vi.fn(), checkAndReportDailyActiveUser: vi.fn(async () => {}) },
-}));
 vi.mock('./protocol', () => ({ APP_ORIGIN: 'app://emdash' }));
 
 const { applyNativeTheme, createMainWindow } = await import('./window');
-const { telemetryService } = await import('@main/lib/telemetry');
 
 const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
 afterAll(() => Object.defineProperty(process, 'platform', original));
@@ -124,12 +120,7 @@ describe('main window per platform (exhaustive)', () => {
     process.getCreationTime = () => Date.now();
 
     const win = createMainWindow() as unknown as Fake;
-    vi.mocked(telemetryService.capture).mockClear();
-    vi.mocked(telemetryService.checkAndReportDailyActiveUser).mockClear();
     expect(() => win.emit('focus')).not.toThrow();
-    // The focus handler ran to its end, and on macOS it did show the traffic lights.
-    expect(telemetryService.capture).toHaveBeenCalledWith('app_window_focused');
-    expect(telemetryService.checkAndReportDailyActiveUser).toHaveBeenCalledTimes(1);
     if (platform === 'darwin') {
       expect(win.setWindowButtonVisibility).toHaveBeenCalledWith(true);
     } else {

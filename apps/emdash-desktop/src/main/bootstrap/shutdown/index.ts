@@ -7,7 +7,6 @@ import { desktopHostEvents } from '@core/features/workbench/node';
 import type { DesktopHostEvent } from '@core/primitives/desktop-host/api/host-contract';
 import { mainProfile } from '@main/host/remote-client/window-launcher';
 import { getActiveSessionSummary } from '@main/host/sessions/active-session-summary';
-import { updateService } from '@main/host/updates/update-service';
 import { log } from '@main/lib/logger';
 import { createShutdownCoordinator } from './coordinator';
 import { runQuitCleanup } from './phases';
@@ -27,7 +26,7 @@ const shutdownCoordinator = createShutdownCoordinator({
       sessionSummarySource.attachedHosts()
     );
   },
-  isInstallRequested: () => updateService.isInstallRequested || installScriptRequested(),
+  isInstallRequested: () => installScriptRequested(),
   runCleanup: runQuitCleanup,
   exit: (code) => app.exit(code),
 });
@@ -113,7 +112,7 @@ export function isShutdownInProgress(): boolean {
 }
 
 export function shouldAllowWindowClose(): boolean {
-  return shutdownCoordinator.state === 'shutting-down' || updateService.isInstallRequested;
+  return shutdownCoordinator.state === 'shutting-down';
 }
 
 export { createShutdownCoordinator, runQuitCleanup };

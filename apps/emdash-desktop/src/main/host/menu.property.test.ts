@@ -36,7 +36,6 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('@core/features/workbench/node', () => ({ desktopHostEvents: { emit: vi.fn() } }));
-vi.mock('@main/lib/telemetry', () => ({ telemetryService: { getInstanceId: () => 'id' } }));
 
 type Item = {
   label?: string;
@@ -175,7 +174,7 @@ describe('application menu per platform (exhaustive)', () => {
         .map((i) => i.label!);
       const duplicateLabels = labels.filter((label, index) => labels.indexOf(label) !== index);
       expect(duplicateLabels).toEqual([]);
-      expect(labels.filter((l) => l.startsWith('Check for Updates'))).toHaveLength(1);
+      expect(labels.filter((l) => l.startsWith('Check for Updates'))).toHaveLength(0);
 
       const accelerators = items
         .filter((i) => i.accelerator)

@@ -95,7 +95,6 @@ import { getAppDb } from '@main/db/instance';
 import { desktopKeyValueStore } from '@main/db/kv';
 import { resolveDatabasePath } from '@main/db/path';
 import { log } from '@main/lib/logger';
-import { telemetryService } from '@main/lib/telemetry';
 import { refreshUserEnv, userShellEnvManager } from '@main/lib/userEnv';
 import { desktopWorkerPath } from './worker-paths';
 
@@ -191,9 +190,7 @@ export async function startDesktopWorkers(
 ): Promise<DesktopWorkersHandle> {
   const workerScope = deps.scope.child('wire-workers');
   const vitalsSpawner = createVitalsCollectingSpawner(childProcessSpawner(), {
-    onReport: (workerName, vitals) => {
-      telemetryService.capture('perf_vitals', { process_name: `worker_${workerName}`, ...vitals });
-    },
+    onReport: () => {},
   });
   const host = createWireWorkerHost({
     scope: workerScope,

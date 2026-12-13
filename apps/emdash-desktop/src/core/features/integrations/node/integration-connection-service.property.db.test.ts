@@ -143,7 +143,6 @@ describe('IntegrationConnectionService.connectVerified', () => {
             const service = new IntegrationConnectionService(
               fixture.registry,
               new IntegrationAccountStore(fixture.registry, async () => {}),
-              { capture: vi.fn() },
               { error: vi.fn(), warn: vi.fn() } as unknown as Logger,
               accountsChanged
             );

@@ -205,8 +205,6 @@ import type { TaskSessionCleanup } from '@core/features/tasks/api/node/task-sess
 import { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
 import { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
 import { mapTaskRowToTask } from '@core/features/tasks/api/node/utils/utils';
-import { installAutomationTelemetry } from '@core/features/telemetry/node/automation-telemetry';
-import { installTaskTelemetry } from '@core/features/telemetry/node/task-telemetry';
 import { createUsageOverview } from '@core/features/usage/node/usage-overview';
 import { desktopHostEvents } from '@core/features/workbench/node/event-host';
 import {
@@ -292,11 +290,9 @@ import { launchAppWindow, takeWindowServer } from '@main/host/remote-client/wind
 import { encryptedAppSecretsStore } from '@main/host/secrets/encrypted-app-secrets-store';
 import { toPlaintextSecretStore } from '@main/host/secrets/plaintext-secret-store';
 import { setTrayVisible } from '@main/host/tray';
-import { installUpdateNotifications } from '@main/host/updates/update-notifications';
 import { getMainWindow } from '@main/host/window';
 import { applyNativeTheme, isAppFocused, setWindowComputer } from '@main/host/window';
 import { log } from '@main/lib/logger';
-import { telemetryService } from '@main/lib/telemetry';
 import { appScope } from '../../core/app-scope';
 import { runInBackground } from '../../core/background';
 import { step } from '../../core/phase';
@@ -1623,7 +1619,6 @@ export async function bootServices(
       runtimes,
       sessionCleanup: lifecycleSessions,
       getMementosRuntimeClient,
-      telemetry: telemetryService,
       evictFileSearchRoot: fileSearchRuntime.evictRoot,
       forgetEditorBuffers: (path, host) =>
         database.editorBuffer.clearBuffersUnder(encodeResourceUri({ host, path })),
@@ -1652,7 +1647,6 @@ export async function bootServices(
           taskId: params.id,
           conversationId: conversation.id,
           database: db,
-          telemetry: telemetryService,
           taskSessions: taskSessionManager,
           initialSize: { cols: 120, rows: 36 },
           promptPrefix: context,
@@ -1952,8 +1946,7 @@ export async function bootServices(
         throw new Error('The project is unavailable or archived.');
     },
     ensureMainAgentHostProject,
-    setTaskStatus: (taskId, status) =>
-      taskService.updateTaskStatus(taskId, status, telemetryService),
+    setTaskStatus: (taskId, status) => taskService.updateTaskStatus(taskId, status),
     emit: (event) => {
       coordinationEvents.emit(undefined, event);
       if (event.taskId) agentMessageEvents.emit(undefined, { taskId: event.taskId });
@@ -2138,7 +2131,6 @@ export async function bootServices(
             taskId: conversation.taskId,
             conversationId: conversation.id,
             database: db,
-            telemetry: telemetryService,
             taskSessions: taskSessionManager,
             initialSize: { cols: 120, rows: 36 },
           });
@@ -2277,8 +2269,6 @@ export async function bootServices(
         automation
       ),
   });
-  installAutomationTelemetry(telemetryService, automationsService);
-  installTaskTelemetry(telemetryService, taskService, taskSessionManager);
 
   // Unmigrated string-typed consumers get the documented plaintext view over
   // the Secret-typed secrets store (see toPlaintextSecretStore).
@@ -2323,7 +2313,6 @@ export async function bootServices(
   const integrationConnections = new IntegrationConnectionService(
     providerAccountRegistry,
     integrationAccountStore,
-    telemetryService,
     log,
     onIntegrationAccountsChanged
   );
@@ -2339,7 +2328,6 @@ export async function bootServices(
     onAccountsChanged: onIntegrationAccountsChanged,
     onRemoved: (account) => {
       if (account.providerId === 'github') clearOctokitCache(account.meta?.host, account.accountId);
-      telemetryService.capture('integration_disconnected', { provider: account.providerId });
     },
   });
   setProviderAccountService(providerAccounts);
@@ -2634,17 +2622,6 @@ export async function bootServices(
     promptLibrary: promptLibraryService,
     providerSettings: providerOverrideSettings,
   });
-  try {
-    await step('services:telemetry-init', () =>
-      telemetryService.initialize({
-        appVersion: app.getVersion(),
-        isPackaged: app.isPackaged,
-        installSource: app.isPackaged ? 'dmg' : 'dev',
-      })
-    );
-  } catch (error) {
-    log.warn('telemetry init failed:', error);
-  }
 
   projectSettingsService.initialize();
   pullRequestsRegistration.initialize();
@@ -2658,7 +2635,6 @@ export async function bootServices(
   applyNativeTheme(await appSettingsService.get('theme'));
   await step('services:automations-init', () => automationsService.initialize());
   await step('services:notifications-init', () => notificationService.initialize());
-  installUpdateNotifications(notificationService);
   browserWebContentsRegistry.setKeyboardSettings(await appSettingsService.get('keyboard'));
   setBrowserCorsRelaxationSettings(await appSettingsService.get('browser'));
   await step('services:prompt-library-init', () => promptLibraryService.initialize());
@@ -2679,7 +2655,6 @@ export async function bootServices(
     requirements: requirementsService,
     memory: memoryService,
     sessionCleanup: lifecycleSessions,
-    telemetry: telemetryService,
   };
   // Push-based mirror of each host's workspace registry (ADR 0005).
   const workspaceRegistrySync = new WorkspaceRegistrySyncService({

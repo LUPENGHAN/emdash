@@ -31,7 +31,6 @@ import { scopes } from '@core/primitives/view-scopes/browser';
 import { BrowserShortcutForwarding, KeybindingDispatcherMount } from '@renderer/lib/keybindings';
 import { WorkspaceViewProvider } from '../lib/layout/provider';
 import { ModalRenderer } from '../lib/modal/modal-renderer';
-import { FeatureFlagProvider } from '../lib/providers/feature-flag-override-context';
 import { ThemeProvider } from '../lib/providers/theme-provider';
 
 type PreparedPopout = { id: string; projectId: string; taskId: string };
@@ -65,8 +64,7 @@ export async function preparePopout(id: string): Promise<PreparedPopout> {
 export function PopoutApp({ popoutId }: { popoutId: string }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <FeatureFlagProvider>
-        <Tooltip.Provider delay={300}>
+      <Tooltip.Provider delay={300}>
           <WorkspaceLayoutContextProvider>
             <TerminalPoolProvider>
               <IntegrationsProvider>
@@ -84,7 +82,6 @@ export function PopoutApp({ popoutId }: { popoutId: string }) {
             </TerminalPoolProvider>
           </WorkspaceLayoutContextProvider>
         </Tooltip.Provider>
-      </FeatureFlagProvider>
     </QueryClientProvider>
   );
 }

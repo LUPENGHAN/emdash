@@ -25,7 +25,6 @@ import { TaskPullRequestStatus } from '@core/features/source-control/contributio
 import { getTaskStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
-import { getUpdateStore } from '@core/features/updates/contributions/app-stores';
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 import { getCoordinationClient } from '../api/browser/client';
@@ -669,7 +668,11 @@ function WorkspaceOptimizations({
   const suggestions = Object.values(record.optimizationSuggestions)
     .filter((suggestion) => suggestion.state === 'new')
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  const appVersion = getUpdateStore().currentVersion;
+  const { data: appVersion = '' } = useQuery({
+    queryKey: ['app', 'version'],
+    queryFn: async () => (await getHostClient()).getAppVersion(),
+    staleTime: Infinity,
+  });
   const liveEnv = (
     import.meta as ImportMeta & {
       env?: { VITE_BUILD?: string; VITE_LIVE_REVISION?: string };

@@ -52,14 +52,8 @@ vi.mock('@core/features/automations/api/node/automations-service', () => ({
   automationsService: { stop: vi.fn() },
 }));
 vi.spyOn(databaseInstance, 'closeAppDb').mockImplementation(mocks.closeAppDb);
-vi.mock('@main/host/updates/update-service', () => ({
-  updateService: mocks.updateService,
-}));
 vi.mock('@main/lib/logger', () => ({
   log: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
-}));
-vi.mock('@main/lib/telemetry', () => ({
-  telemetryService: { capture: vi.fn(), dispose: mocks.telemetryDispose },
 }));
 vi.mock('./core/service-instances', () => ({
   disposeNotificationService: vi.fn(),
@@ -113,9 +107,6 @@ describe('quit cleanup phases', () => {
       mocks.projectsDispose.mock.invocationCallOrder[0]!
     );
     expect(mocks.appScopeDispose.mock.invocationCallOrder[0]!).toBeLessThan(
-      mocks.telemetryDispose.mock.invocationCallOrder[0]!
-    );
-    expect(mocks.telemetryDispose.mock.invocationCallOrder[0]!).toBeLessThan(
       mocks.closeAppDb.mock.invocationCallOrder[0]!
     );
     expect(mocks.closeAppDb.mock.invocationCallOrder[0]!).toBeLessThan(
@@ -358,14 +349,6 @@ describe('shutdown coordinator', () => {
     finishCleanup();
     await pending;
     expect(harness.exit).toHaveBeenCalledOnce();
-  });
-
-  it('allows a window to close when an updater install is pending', () => {
-    expect(shouldAllowWindowClose()).toBe(false);
-
-    mocks.updateService.isInstallRequested = true;
-
-    expect(shouldAllowWindowClose()).toBe(true);
   });
 });
 

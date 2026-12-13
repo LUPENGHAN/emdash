@@ -36,7 +36,6 @@ import { skillsContract, skillsDomain } from '@core/features/skills/api';
 import { sourceControlContract, sourceControlDomain } from '@core/features/source-control/api';
 import { tasksDomain, tasksWireContract } from '@core/features/tasks/api';
 import { terminalsContract, terminalsDomain } from '@core/features/terminals/api';
-import { updatesContract, updatesDomain } from '@core/features/updates/api';
 import { usageStatsContract, usageStatsDomain } from '@core/features/usage-stats/api';
 import { usageContract, usageDomain } from '@core/features/usage/api/contract';
 import {
@@ -57,7 +56,6 @@ import {
 } from '@core/primitives/desktop-host/api/host-contract';
 import { loggingDomain, loggingWireContract } from '@core/primitives/logging/api/wire-contract';
 import { mementosDomain, mementosWireContract } from '@core/primitives/mementos/api';
-import { telemetryContract, telemetryDomain } from '@core/primitives/telemetry/api/wire-contract';
 import { hostsContract, hostsDomain } from '@core/services/hosts/api';
 import { notificationsContract, notificationsDomain } from '@core/services/notifications/api';
 import { pullRequestsContract, pullRequestsDomain } from '@core/services/pull-requests/api';
@@ -88,7 +86,6 @@ export const desktopDomainContracts = {
   [requirementsDomain]: requirementsContract,
   [repositoryDomain]: repositoryContract,
   [searchDomain]: searchContract,
-  [telemetryDomain]: telemetryContract,
   [sourceControlDomain]: sourceControlContract,
   [mcpDomain]: mcpContract,
   [skillsDomain]: skillsContract,
@@ -111,6 +108,5 @@ export const desktopDomainContracts = {
   [sshDomain]: sshContract,
   [hostsDomain]: hostsContract,
   [tasksDomain]: tasksWireContract,
-  [updatesDomain]: updatesContract,
   [desktopHostDomain]: desktopHostContract,
 } as const;

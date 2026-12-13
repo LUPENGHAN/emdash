@@ -7,7 +7,6 @@ import { useAgentInstallationStatuses } from '@core/features/agents/api/browser/
 import { useAgents } from '@core/features/agents/api/browser/use-agents';
 import { getCatalogClient } from '@core/features/catalog/api/browser/client';
 import { getMcpClient } from '@core/features/mcp/api/browser/client';
-import { captureTelemetry } from '@core/primitives/telemetry/browser/telemetry-client';
 import { useInstalledMcpServersLiveModel } from '../live-model-hooks';
 
 const MCP_CATALOG_QUERY_KEY = ['mcp', 'catalog'] as const;
@@ -58,11 +57,6 @@ export function useMcps(host: HostRef) {
       const result = await client.saveServer({ host, server: payload.server });
       if (!result.success) throw new Error(agentConfigErrorMessage(result.error));
     },
-    onSuccess: (_, payload) => {
-      if (payload.source) {
-        captureTelemetry('mcp_server_added', { source: payload.source });
-      }
-    },
     onError: (error) => {
       toast.error('Failed to save server', { description: error.message });
     },
@@ -80,9 +74,6 @@ export function useMcps(host: HostRef) {
       const client = await getMcpClient();
       const result = await client.removeServer({ host, name: serverName });
       if (!result.success) throw new Error(agentConfigErrorMessage(result.error));
-    },
-    onSuccess: () => {
-      captureTelemetry('mcp_server_removed');
     },
     onError: (error) => {
       toast.error('Failed to remove server', { description: error.message });

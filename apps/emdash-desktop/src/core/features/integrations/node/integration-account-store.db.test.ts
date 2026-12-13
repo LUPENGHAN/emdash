@@ -155,7 +155,6 @@ describe('IntegrationAccountStore', () => {
       const connections = new IntegrationConnectionService(
         fixture.registry,
         store,
-        { capture: vi.fn() },
         log,
         onAccountsChanged
       );

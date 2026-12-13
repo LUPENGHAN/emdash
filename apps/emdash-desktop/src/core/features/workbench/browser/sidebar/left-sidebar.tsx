@@ -29,7 +29,6 @@ import {
 import { SidebarSearchTrigger } from './sidebar-search-trigger';
 import { SidebarSpace } from './sidebar-space';
 import { SidebarVirtualList } from './sidebar-virtual-list';
-import { UpdateSection } from './update-section';
 import { useSidebarDrop } from './use-sidebar-drop';
 
 export const LeftSidebar: React.FC = observer(function LeftSidebar() {
@@ -114,7 +113,6 @@ export const LeftSidebar: React.FC = observer(function LeftSidebar() {
             <MessageSquareShare className="size-4 shrink-0" />
             <span className="truncate">Give feedback</span>
           </button>
-          <UpdateSection />
         </div>
       </SidebarContainer>
     </div>

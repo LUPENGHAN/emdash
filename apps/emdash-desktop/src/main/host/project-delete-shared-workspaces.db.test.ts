@@ -80,7 +80,6 @@ function makeDependencies(fixture: Fixture, disk: Set<string>) {
       killAcp: async () => {},
       killTerminals: async () => {},
     },
-    telemetry: { capture: vi.fn() },
   };
   return { dependencies, deleteWorktree };
 }

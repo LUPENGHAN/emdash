@@ -85,7 +85,6 @@ describe('counterexample P1: interrupted project deletion', () => {
         killAcp: vi.fn(killAcp),
         killTerminals: vi.fn(async () => {}),
       },
-      telemetry: { capture: vi.fn() },
     };
   }
 

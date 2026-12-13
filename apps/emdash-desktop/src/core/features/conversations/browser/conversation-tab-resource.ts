@@ -1,7 +1,6 @@
 import type { ConversationStore } from '@core/features/conversations/api/browser/conversation-manager';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { getConversationSessionManager } from '@core/features/conversations/browser/stores/conversation-session-manager';
-import { setTelemetryConversationScope } from '@core/primitives/telemetry/browser/telemetry-scope';
 import type {
   TabHandle,
   TabResource,
@@ -38,7 +37,6 @@ export class ConversationTabResource implements TabResource {
   }
 
   onActivate(): void {
-    setTelemetryConversationScope(this.store.data.id);
     if (!this.store.seen) {
       this.store.markSeen();
     }

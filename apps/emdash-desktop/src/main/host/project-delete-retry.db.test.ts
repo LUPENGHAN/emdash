@@ -176,7 +176,6 @@ async function boot(fixture: Fixture, host: Host, gate: () => Promise<void>) {
       killAcp: async () => gate(),
       killTerminals: async () => gate(),
     } as unknown as ProjectDeletionDependencies['sessionCleanup'],
-    telemetry: { capture: vi.fn() },
   };
   return {
     deleteProject: () => deleteProject(dependencies, 'project-1'),

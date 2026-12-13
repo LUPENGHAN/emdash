@@ -282,7 +282,6 @@ describe('task teardown order (property)', () => {
               ({
                 deleteBySubject: async () => ({ success: true as const, data: undefined }),
               }) as unknown as MementosRuntimeClient,
-            telemetry: { capture: () => undefined },
             evictFileSearchRoot: () => undefined,
             forgetEditorBuffers: () => undefined,
           };
@@ -400,9 +399,7 @@ describe('task teardown order (property)', () => {
               },
             };
             let settled = false;
-            const pending = archiveTask(fixture.db, sessions as never, ids.project, ids.task, {
-              capture: () => undefined,
-            }).finally(() => {
+            const pending = archiveTask(fixture.db, sessions as never, ids.project, ids.task).finally(() => {
               settled = true;
             });
             try {

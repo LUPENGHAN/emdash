@@ -27,7 +27,6 @@ import {
   isLiveSourceRepository,
   LIVE_SOURCE_REPOSITORY_PROTECTED_MESSAGE,
 } from '@core/primitives/app-identity/node/live-source-repository';
-import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { MutationError } from '@core/primitives/wire/api/mutations';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
@@ -59,7 +58,6 @@ export type ProjectDeletionDependencies = {
   requirements?: Pick<RequirementsOperations, 'removeProject'>;
   memory?: Pick<MemoryOperations, 'removeProject'>;
   sessionCleanup: TaskSessionCleanup;
-  telemetry: Pick<TelemetryService, 'capture'>;
 };
 
 /** Project ids with a deletion running in this process; a second call is refused. */
@@ -194,7 +192,6 @@ async function runProjectDeletion(
     db.transaction((tx) => {
       tx.delete(tasks).where(eq(tasks.id, task.id)).run();
     });
-    dependencies.telemetry.capture('task_deleted', { project_id: projectId, task_id: task.id });
   }
   appDbPokes.tasks.poke({ projectId });
 
@@ -298,5 +295,4 @@ async function purgeProjectLocalState(
   // Last: once the row is gone there is nothing left to resume from.
   await db.delete(projects).where(eq(projects.id, projectId));
   projectEvents._emit('project:deleted', projectId);
-  dependencies.telemetry.capture('project_deleted', { project_id: projectId });
 }

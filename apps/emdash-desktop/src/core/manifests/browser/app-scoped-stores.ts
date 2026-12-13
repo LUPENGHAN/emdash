@@ -2,7 +2,6 @@ import { machinesAppStoreContributions } from '@core/features/machines/contribut
 import { createProjectsAppStoreContributions } from '@core/features/projects/contributions/app-stores';
 import { sourceControlAppStoreContributions } from '@core/features/source-control/contributions/browser/app-stores';
 import { taskAppStoreContributions } from '@core/features/tasks/contributions/app-stores';
-import { updateAppStoreContributions } from '@core/features/updates/contributions/app-stores';
 import { workbenchAppStoreContributions } from '@core/features/workbench/contributions/browser/app-stores';
 import { navigationAppStoreContributions } from '@core/primitives/navigation/browser/app-stores';
 import type { AppScopedStoreContribution } from '@core/primitives/scoped-stores/browser';
@@ -18,5 +17,4 @@ export const appStoreContributions: readonly AppScopedStoreContribution[] = [
   ...taskAppStoreContributions,
   ...machinesAppStoreContributions,
   ...workbenchAppStoreContributions,
-  ...updateAppStoreContributions,
 ];

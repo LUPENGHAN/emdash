@@ -310,7 +310,6 @@ describe('createConversationsWireController', () => {
         },
         getProviderEnv,
         sessionLaunchContexts: { resolve: resolveLaunchContext },
-        telemetry: { capture: vi.fn() } as never,
         projects: { requireAttached: vi.fn(() => ok({} as never)) },
         taskSessions: { getTask: vi.fn() },
         withCompensation: async ({ action }) => action(),
@@ -895,7 +894,6 @@ function setupController(options: {
     } as never,
     workspaceIdentity: {} as never,
     sessionLaunchContexts: {} as never,
-    telemetry: { capture: vi.fn() } as never,
     projects: {
       requireAttached: vi.fn(() =>
         options.attachmentError ? err(options.attachmentError) : ok({} as never)

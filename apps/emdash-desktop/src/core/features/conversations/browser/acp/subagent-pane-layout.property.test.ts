@@ -46,10 +46,6 @@ vi.mock('@core/features/conversations/api/browser/stores/conversation-registry',
 vi.mock('@core/features/conversations/browser/stores/conversation-session-manager', () => ({
   getConversationSessionManager: () => ({ retryHydration() {} }),
 }));
-vi.mock('@core/primitives/telemetry/browser/telemetry-scope', () => ({
-  setTelemetryConversationScope() {},
-}));
-
 // ── A task-like tab world ────────────────────────────────────────────────────
 
 interface Tracked {

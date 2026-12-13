@@ -95,15 +95,10 @@ import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/
 import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
 import { TaskListService } from '@core/features/tasks/node/task-list-service';
 import { createTasksWireController } from '@core/features/tasks/node/wire-controller';
-import { createTelemetryWireController } from '@core/features/telemetry/node/wire-controller';
 import {
   createTerminalsWireController,
   type CreateTerminalsWireControllerOptions,
 } from '@core/features/terminals/node/wire-controller';
-import {
-  createUpdatesWireController,
-  type UpdateOperations,
-} from '@core/features/updates/node/wire-controller';
 import type { UsageStatsService } from '@core/features/usage-stats/api';
 import { createUsageStatsWireController } from '@core/features/usage-stats/node/wire-controller';
 import type { UsageOverviewSource } from '@core/features/usage/node/usage-overview';
@@ -129,7 +124,6 @@ import { WorkspaceMutationService } from '@core/features/workspaces/node/workspa
 import type { SshServiceHandle } from '@core/manifests/node/ssh-service-handle';
 import { desktopDomainContracts } from '@core/manifests/shared/domain-contracts';
 import type { HostReachabilityProbe } from '@core/primitives/ssh/api';
-import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { AppDb } from '@core/services/app-db/node/db';
 import type { TerminalFileSources } from '@core/services/attachments/node/prepare-terminal-files';
 import type { HostAvailabilityService } from '@core/services/hosts/node/availability';
@@ -218,12 +212,10 @@ export type DesktopControllerContext = {
   readonly runtimes: RuntimeBroker;
   readonly ssh: SshServiceHandle;
   readonly settingsRuntime: SettingsRuntimePort;
-  readonly telemetry: TelemetryService;
   readonly taskService: TaskService;
   readonly taskSessions: TaskSessionManager;
   readonly terminalFileSources: TerminalFileSources;
   readonly terminalShell: CreateTerminalsWireControllerOptions['terminalShell'];
-  readonly updateOperations: UpdateOperations;
   readonly usage: UsageOverviewSource;
   readonly usageStats: UsageStatsService;
   readonly workspaceIdentity: WorkspaceIdentityService;
@@ -393,9 +385,6 @@ export const desktopNodeControllers = {
   search: {
     create: ({ search }) => createSearchWireController(search),
   },
-  telemetry: {
-    create: ({ telemetry }) => createTelemetryWireController(telemetry),
-  },
   sourceControl: {
     create: ({ db, gitCredentials, runtimes, workspaceIdentity, projects, taskPullRequests }) =>
       createSourceControlWireController({
@@ -425,7 +414,6 @@ export const desktopNodeControllers = {
       projects,
       runtimes,
       sessionLaunchContexts,
-      telemetry,
       terminalShell,
       workspaceIdentity,
     }) =>
@@ -437,7 +425,6 @@ export const desktopNodeControllers = {
         sessionLaunchContexts,
         settings: appSettings,
         logger,
-        telemetry,
         terminalShell,
         workspaceIdentity,
         resolveSessionGitCredentials: gitCredentials.resolveSessionSpec,
@@ -552,7 +539,6 @@ export const desktopNodeControllers = {
       runtimes,
       sessionLaunchContexts,
       taskSessions,
-      telemetry,
       workspaceIdentity,
       prepareAgentLaunch,
       trashItem,
@@ -570,7 +556,6 @@ export const desktopNodeControllers = {
         sessionLaunchContexts,
         runtimes,
         taskSessions,
-        telemetry,
         workspaceIdentity,
         withCompensation: compensation,
         hostIsReachable,
@@ -605,7 +590,7 @@ export const desktopNodeControllers = {
       createHostsWireController(hosts, hostAvailability, ssh.ssh),
   },
   tasks: {
-    create: ({ db, scope, taskService, taskSessions, telemetry }) => {
+    create: ({ db, scope, taskService, taskSessions }) => {
       const taskList = new TaskListService({
         taskService,
         taskSessions,
@@ -617,14 +602,10 @@ export const desktopNodeControllers = {
           db,
           service: taskService,
           taskList,
-          telemetry,
         }),
         scope
       );
     },
-  },
-  updates: {
-    create: ({ updateOperations }) => createUpdatesWireController(updateOperations),
   },
   host: {
     create: ({ hostOperations }) => createDesktopHostWireController(hostOperations),

@@ -12,7 +12,6 @@ import {
   EMDASH_RELEASES_URL,
 } from '@core/primitives/urls/api/urls';
 import { popoutIdOfWindow } from '@main/host/popout-windows';
-import { telemetryService } from '@main/lib/telemetry';
 
 export interface MenuKeybindingSnapshotEntry {
   readonly commandId: string;
@@ -52,10 +51,8 @@ const ZOOM_ACCELERATOR_ALIASES = [
 ] as const;
 
 function copyInstallationId(): void {
-  const instanceId = telemetryService.getInstanceId() ?? 'unavailable';
   const lines = [
     `Emdash ${app.getVersion()}`,
-    `Installation ID: ${instanceId}`,
     `Platform: ${process.platform} ${process.arch}`,
     `Electron: ${process.versions.electron}`,
   ];
@@ -86,10 +83,6 @@ export function setupApplicationMenu(
                 label: 'Settings\u2026',
                 accelerator: acceleratorFor('app.settings'),
                 click: () => emitCommand('app.settings'),
-              },
-              {
-                label: 'Check for Updates\u2026',
-                click: () => desktopHostEvents.emit(undefined, { type: 'menu-check-for-updates' }),
               },
               { type: 'separator' as const },
               { role: 'services' as const },
@@ -196,15 +189,6 @@ export function setupApplicationMenu(
       role: 'help' as const,
       label: 'Help',
       submenu: [
-        ...(!isMac
-          ? [
-              {
-                label: 'Check for Updates\u2026',
-                click: () => desktopHostEvents.emit(undefined, { type: 'menu-check-for-updates' }),
-              },
-              { type: 'separator' as const },
-            ]
-          : []),
         {
           label: 'Docs',
           click: () => {

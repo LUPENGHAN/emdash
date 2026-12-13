@@ -2,7 +2,6 @@ import { SelectableCard } from '@emdash/ui/react/primitives';
 import { Monitor, Moon, Sun, type LucideIcon } from 'lucide-react';
 import React from 'react';
 import type { Theme } from '@core/primitives/app-settings/api';
-import { captureTelemetry } from '@core/primitives/telemetry/browser/telemetry-client';
 import { useTheme } from '@core/primitives/theme/browser';
 
 const themeOptions: Array<{
@@ -20,9 +19,6 @@ const ThemeCard: React.FC = () => {
   const { theme, setTheme } = useTheme();
 
   const handleSetTheme = (next: Theme) => {
-    if (theme !== next) {
-      captureTelemetry('setting_changed', { setting: 'theme' });
-    }
     setTheme(next);
   };
 

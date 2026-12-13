@@ -147,7 +147,6 @@ vi.mock('@main/host/browser/browser-webcontents-registry', () => ({
   browserWebContentsRegistry: {},
 }));
 vi.mock('@main/lib/logger', () => ({ log: { info: vi.fn(), warn: env.warn } }));
-vi.mock('@main/lib/telemetry', () => ({ telemetryService: {} }));
 vi.mock('./protocol', () => ({ APP_ORIGIN: 'app://emdash' }));
 
 type FakeWindow = ReturnType<typeof createMainWindow> & {
